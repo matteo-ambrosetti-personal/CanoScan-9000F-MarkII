@@ -91,3 +91,13 @@ def test_sessions_roundtrip(client):
     assert client.get("/api/overview").json()["dpi"] == 75
     assert client.put("/api/layouts/bad*name", json={}).status_code == 400
     assert client.get("/api/sessions/nope").status_code == 404
+
+
+def test_diagnostics_bundle(client, tmp_path, monkeypatch):
+    import zipfile
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    wait(client, client.post("/api/preview", json={"device": "mock:canoscan9000f", "dpi": 75}).json()["id"])
+    path = client.post("/api/diagnostics").json()["path"]
+    names = zipfile.ZipFile(path).namelist()
+    assert {"info.json", "doctor.txt", "overview_raw.tif"} <= set(names)

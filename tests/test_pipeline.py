@@ -86,3 +86,29 @@ def test_chunked_render_matches_single_pass():
     finally:
         pipeline.CHUNK_ROWS = old
     assert np.allclose(a, b, atol=1e-5)
+
+
+def test_dark_scan_with_dead_columns_is_not_black():
+    """Real 9000F report: a dark raw scan with zero-valued columns exported black,
+    because the zeros set the white point (levels_high hit the 5.0 clamp)."""
+    m = MockBackend(delay=0)
+    rect = Rect(x=67.5, y=64, w=24, h=36)
+    raw = _frame(m, rect).astype(np.float32) * 0.03  # very dark exposure
+    raw[:, ::7] = 0  # dead / empty columns
+    raw[:, -40:] = 0  # holder edge inside the frame
+    raw = raw.astype(np.uint16)
+    p = ProcessingParams(film_type="color_negative")
+    res = resolve(raw, p)
+    assert float(res.high.max()) < 4.0, res.as_dict()
+    out = render(raw, p, res, out_dtype=np.float32)
+    valid = out[:, : out.shape[1] - 60]
+    assert 0.2 < float(valid.mean()) < 0.8
+
+
+def test_implausible_film_base_is_ignored():
+    m = MockBackend(delay=0)
+    raw = _frame(m, Rect(x=67.5, y=64, w=24, h=36))
+    p = ProcessingParams(film_base=[0.008, 0.008, 0.0087])  # holder plastic, not film
+    res = resolve(raw, p)
+    assert res.film_base is None
+    assert 0.2 < float(render(raw, p, res).mean()) < 0.8

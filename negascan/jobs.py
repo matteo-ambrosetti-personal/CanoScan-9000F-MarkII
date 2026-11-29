@@ -12,7 +12,7 @@ from typing import Any, Callable, Optional
 
 import numpy as np
 
-from . import export
+from . import __version__, export
 from .models import FramePreviewRequest, PreviewRequest, Rect, ScanJobRequest
 from .processing.analysis import crop_mm, resolve
 from .processing.pipeline import downsample, render
@@ -36,6 +36,7 @@ class Workspace:
         self.lock = threading.RLock()
         self.overview: Optional[Capture] = None
         self.frames: dict[str, Capture] = {}
+        self.last_scan: Optional[tuple] = None  # (raw, rect, dpi) of the last exported frame
 
     def set_overview(self, cap: Capture):
         with self.lock:
@@ -220,7 +221,18 @@ class JobManager:
                     # Lock levels on the same pixels the preview used, so the result matches.
                     ref = self.ws.source_for(fr.rect, fr.id)
                     resolved = resolve(ref[0] if ref else res.image, p)
+                    levels_source = "preview" if ref else "final scan"
                     out16 = render(res.image, p, resolved, out_dtype=np.uint16)
+                    mean = float(downsample(out16, 256).mean()) / 65535
+                    if (mean < 0.02 or mean > 0.98) and ref is not None:
+                        # The preview-based levels don't fit this scan (frame moved,
+                        # preview too coarse...): measure on the scan itself.
+                        retry = resolve(res.image, p.model_copy(update={"levels_low": None, "levels_high": None}))
+                        out_retry = render(res.image, p, retry, out_dtype=np.uint16)
+                        mean_retry = float(downsample(out_retry, 256).mean()) / 65535
+                        if abs(mean_retry - 0.5) < abs(mean - 0.5):
+                            resolved, out16, levels_source = retry, out_retry, "final-scan fallback"
+                    self.ws.last_scan = (res.image, fr.rect, res.dpi)
                     if req.depth == 8:
                         out16 = (out16 >> 8).astype(np.uint16) * 257
                     name = export.format_name(
@@ -245,6 +257,9 @@ class JobManager:
                             "source": source,
                             "params": p.model_dump(),
                             "resolved": resolved.as_dict(),
+                            "levels_source": levels_source,
+                            "scanner_notes": res.notes,
+                            "app_version": __version__,
                         },
                     )
                     files.append(sidecar)

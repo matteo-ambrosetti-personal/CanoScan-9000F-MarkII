@@ -1,8 +1,16 @@
 // Right panel, "Scan & export" tab: final scan settings and the scan queue.
 
-import { state, emit, on, frameLabel, stripNumber, toast } from './state.js';
-import { frameRect } from './planner.js';
+import { state, emit, on, frameLabel, seriesNumber, selected, allFrames, toast } from './state.js';
+import { effectiveParams } from './planner.js';
 import { api, watchJob, desktop } from './api.js';
+
+let runScan = null; // set by initExport; used by scanFrames()
+
+// Scan and save the given frames ([{series, frame, index}]) with the current settings.
+export function scanFrames(list, button) {
+  if (!runScan) return;
+  runScan(list, button);
+}
 
 export function initExport() {
   const root = document.getElementById('tab-export');
@@ -17,6 +25,15 @@ export function initExport() {
       sc.dpi = dpis.reduce((a, d) => (Math.abs(d - sc.dpi) < Math.abs(a - sc.dpi) ? d : a), dpis[0]);
     }
     root.innerHTML = `
+      <div class="section first">
+        <div class="title">What to scan</div>
+        <div class="seg scope" id="ex-scope">
+          <button data-scope="all">All included</button>
+          <button data-scope="series">This series</button>
+          <button data-scope="frame">Selected frame</button>
+        </div>
+        <div class="mono" id="ex-which"></div>
+      </div>
       <div class="form">
         <label for="ex-dpi">Resolution</label>
         <select id="ex-dpi">${dpis.map((d) => `<option value="${d}" ${d === sc.dpi ? 'selected' : ''}>${d} dpi</option>`).join('')}</select>
@@ -45,6 +62,9 @@ export function initExport() {
     const $ = (id) => root.querySelector(id);
     $('#ex-depth').value = String(sc.depth);
     $('#ex-format').value = sc.format;
+    for (const b of root.querySelectorAll('#ex-scope button')) {
+      b.addEventListener('click', () => { sc.scope = b.dataset.scope; estimate(); });
+    }
     $('#ex-dpi').addEventListener('change', (e) => { sc.dpi = +e.target.value; estimate(); });
     $('#ex-depth').addEventListener('change', (e) => {
       sc.depth = +e.target.value;
@@ -65,58 +85,74 @@ export function initExport() {
     $('#ex-reveal')?.addEventListener('click', () => desktop.reveal(lastOutput || sc.output_dir));
     $('#ex-tpl').addEventListener('change', (e) => { sc.filename_template = e.target.value.trim() || '{roll}_{strip}-{frame:02d}'; });
     $('#ex-raw').addEventListener('change', (e) => { sc.save_raw = e.target.checked; });
-    $('#ex-go').addEventListener('click', start);
+    $('#ex-go').addEventListener('click', () => start(chosen(), $('#ex-go')));
     $('#ex-cancel').addEventListener('click', () => currentJob && api.cancelJob(currentJob));
     estimate();
   }
 
-  function frames() {
-    const out = [];
-    for (const strip of state.strips) {
-      strip.frames.forEach((f, i) => {
-        if (!f.enabled) return;
-        out.push({
-          id: f.id, label: frameLabel(strip, i), strip: stripNumber(strip), index: i + 1,
-          rect: frameRect(strip, i), params: f.params,
-        });
-      });
+  // Frames picked by the "What to scan" choice.
+  function chosen() {
+    const sel = selected();
+    const scope = state.scan.scope;
+    if (scope === 'frame') return sel ? [sel] : [];
+    if (scope === 'series') {
+      return sel ? sel.series.frames.map((frame, index) => ({ series: sel.series, frame, index })).filter((x) => x.frame.enabled) : [];
     }
-    return out;
+    return allFrames().filter((x) => x.frame.enabled);
+  }
+
+  function toJobFrames(list) {
+    return list.map(({ series, frame, index }) => ({
+      id: frame.id, label: frameLabel(series, index), strip: seriesNumber(series), index: index + 1,
+      rect: frame.rect, params: effectiveParams(series, frame),
+    }));
   }
 
   function estimate() {
     const el = root.querySelector('#ex-estimate');
     const btn = root.querySelector('#ex-go');
     if (!el) return;
-    const fr = frames();
+    for (const b of root.querySelectorAll('#ex-scope button')) b.classList.toggle('on', b.dataset.scope === state.scan.scope);
+    const fr = chosen();
+    const sel = selected();
+    const which = root.querySelector('#ex-which');
+    which.textContent = state.scan.scope === 'all' ? 'Every frame ticked "include".'
+      : !sel ? 'Select a frame first.'
+        : state.scan.scope === 'frame' ? `Frame ${frameLabel(sel.series, sel.index)}.`
+          : `The included frames of Series ${seriesNumber(sel.series)}.`;
     btn.textContent = fr.length ? `Scan ${fr.length} frame${fr.length === 1 ? '' : 's'}` : 'Scan';
     btn.disabled = !fr.length || !!currentJob;
-    if (!fr.length) { el.textContent = 'No frames selected. Plan frames on the left.'; return; }
-    const r = fr[0].rect;
+    if (!fr.length) { el.textContent = ''; return; }
+    const r = fr[0].frame.rect;
     const px = (mm) => Math.round((mm / 25.4) * state.scan.dpi);
     const w = px(r.w); const h = px(r.h);
     const bytes = w * h * 3 * (state.scan.depth === 16 ? 2 : 1);
     el.textContent = `≈ ${w} × ${h} px (${(w * h / 1e6).toFixed(1)} MP) per frame, ${(bytes / 1048576).toFixed(0)} MB uncompressed`;
   }
 
-  async function start() {
-    const fr = frames();
-    if (!fr.length) return;
+  async function start(list, button) {
+    if (!list.length) return toast('Nothing to scan: select or include a frame first.');
+    if (currentJob) return toast('A scan is already running.');
     if (!state.device) return toast('No scanner selected.', true);
-    if (!state.scan.output_dir) return toast('Choose an output folder.', true);
-    const body = { device: state.device, roll: state.roll || 'roll', frames: fr, ...state.scan };
+    if (!state.scan.output_dir) return toast('Choose an output folder in Scan & export.', true);
+    const { scope, ...settings } = state.scan;
+    const body = { device: state.device, roll: state.roll || 'roll', frames: toJobFrames(list), ...settings };
     const queue = root.querySelector('#ex-queue');
     const prog = root.querySelector('#ex-progress');
     const msg = root.querySelector('#ex-msg');
+    const label = button?.textContent;
     try {
       const job = await api.createJob(body);
       currentJob = job.id;
       estimate();
       prog.classList.remove('hidden');
+      if (button) button.disabled = true;
       emit('busy', true);
       const fin = await watchJob(job.id, (j) => {
-        prog.querySelector('.bar > div').style.width = `${Math.round(j.progress * 100)}%`;
+        const pct = Math.round(j.progress * 100);
+        prog.querySelector('.bar > div').style.width = `${pct}%`;
         msg.textContent = j.message || '';
+        if (button && button.id !== 'ex-go') button.textContent = `Scanning… ${pct}%`;
         drawQueue(queue, j);
       });
       if (fin.status === 'error') toast(fin.error, true);
@@ -127,16 +163,20 @@ export function initExport() {
       if (fin.result?.output_dir) {
         lastOutput = fin.result.output_dir;
         root.querySelector('#ex-reveal')?.classList.remove('hidden');
+        state.exported = true;
+        emit('exported');
       }
     } catch (e) {
       toast(e.message, true);
     } finally {
       currentJob = null;
       prog.classList.add('hidden');
+      if (button) { button.disabled = false; if (button.id !== 'ex-go') button.textContent = label; }
       emit('busy', false);
       estimate();
     }
   }
+  runScan = start;
 
   function drawQueue(el, job) {
     el.innerHTML = '';
@@ -152,6 +192,7 @@ export function initExport() {
   }
 
   on('change', estimate);
+  on('selection', estimate);
   on('caps', render);
   on('session-loaded', render);
   window.addEventListener('negascan-desktop', render);

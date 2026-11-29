@@ -1,10 +1,12 @@
-import { state, emit, on, toast, dialog, holder } from './state.js';
-import { api, watchJob } from './api.js';
+import { state, emit, on, toast, dialog, holder, checkpoint, defaultParams } from './state.js';
+import { api, watchJob, desktop } from './api.js';
 import { CanvasView } from './canvas-view.js';
 import { initPlanPanel } from './plan-panel.js';
 import { initAdjust } from './adjust.js';
 import { initExport } from './export-panel.js';
-import { STRIP_COLORS } from './planner.js';
+import { migrateStrip, newSeries } from './planner.js';
+import { initFilmstrip } from './filmstrip.js';
+import { initSteps } from './steps.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -90,13 +92,13 @@ function fillHolders() {
 
 function serialize(withParams = true) {
   return {
-    version: 1,
+    version: 2,
     holderId: state.holderId,
     filmType: state.filmType,
     roll: state.roll,
     device: state.device,
     scan: state.scan,
-    strips: state.strips.map((s) => ({
+    series: state.series.map((s) => ({
       ...s,
       frames: s.frames.map((f) => (withParams ? f : { ...f, params: undefined })),
     })),
@@ -104,7 +106,6 @@ function serialize(withParams = true) {
 }
 
 function applySession(data, { layoutOnly = false } = {}) {
-  const fallbackParams = { film_type: state.filmType };
   if (!layoutOnly) {
     state.holderId = data.holderId || state.holderId;
     state.filmType = data.filmType || state.filmType;
@@ -114,21 +115,18 @@ function applySession(data, { layoutOnly = false } = {}) {
     $('film-type').value = state.filmType;
     $('roll').value = state.roll;
   }
-  state.strips = (data.strips || []).map((s, i) => ({
+  checkpoint();
+  // Version 1 files stored interpolated strips; convert them to explicit frames.
+  const loaded = data.series || (data.strips || []).map((s, i) => migrateStrip(s, i));
+  state.series = loaded.map((s, i) => ({
+    ...newSeries({ colorIndex: i }),
     ...s,
-    color: s.color || STRIP_COLORS[i % STRIP_COLORS.length],
-    frames: s.frames.map((f) => ({ ...f, params: f.params || { ...fallbackParams } })),
+    frames: s.frames.map((f) => ({ ...f, params: (!layoutOnly && f.params) || defaultParams() })),
   }));
-  if (layoutOnly) {
-    // Layout templates carry no settings: give frames the current defaults.
-    import('./state.js').then(({ defaultParams }) => {
-      for (const s of state.strips) for (const f of s.frames) f.params = defaultParams();
-      emit('change');
-    });
-  }
   state.sel = null;
   emit('selection');
   emit('change');
+  emit('frame-edited');
   emit('session-loaded');
 }
 
@@ -157,9 +155,15 @@ async function sessionMenu(act) {
         if (data.preview_restored) await refreshOverview();
       }
       toast(`Loaded “${r.name}”.`);
+    } else if (act === 'diagnostics') {
+      toast('Collecting diagnostics…');
+      const res = await fetch('/api/diagnostics', { method: 'POST' }).then((r) => r.json());
+      toast(`Saved ${res.path.split(/[\\/]/).pop()} (send it to get help with scanner problems).`);
+      if (desktop.available) desktop.reveal(res.path);
     } else if (act === 'new') {
-      if (state.strips.length && !confirm('Discard the current frame plan?')) return;
-      state.strips = [];
+      if (state.series.length && !confirm('Discard the marked frames?')) return;
+      checkpoint();
+      state.series = [];
       state.sessionName = '';
       state.sel = null;
       emit('selection');
@@ -180,6 +184,24 @@ async function init() {
   initPlanPanel();
   initAdjust();
   initExport();
+  initFilmstrip();
+  const showTab = (t) => {
+    for (const b of $('tabs').querySelectorAll('button')) b.classList.toggle('on', b.dataset.tab === t);
+    $('tab-adjust').classList.toggle('hidden', t !== 'adjust');
+    $('tab-export').classList.toggle('hidden', t !== 'export');
+  };
+  initSteps({
+    preview: () => $('preview').focus(),
+    mark: () => { state.tool = 'series'; state.addingTo = null; emit('tool'); },
+    adjust: () => showTab('adjust'),
+    export: () => showTab('export'),
+  });
+  on('reveal', (rect) => view.reveal(rect));
+  $('help-btn').addEventListener('click', () => $('help').showModal());
+  window.addEventListener('keydown', (e) => { if (e.key === '?' && !e.target.closest('input, textarea')) $('help').showModal(); });
+  // Hold Space to pan with the mouse.
+  window.addEventListener('keydown', (e) => { if (e.key === ' ' && !e.target.closest('input, select, textarea, button, dialog')) view.spaceDown = true; });
+  window.addEventListener('keyup', (e) => { if (e.key === ' ') view.spaceDown = false; });
 
   $('device').addEventListener('change', async (e) => { state.device = e.target.value; await loadCaps(); view.fit(); });
   $('refresh-devices').addEventListener('click', loadDevices);
@@ -212,10 +234,7 @@ async function init() {
   $('zoom-fit').addEventListener('click', () => view.fit());
   $('tabs').addEventListener('click', (e) => {
     const t = e.target.closest('button')?.dataset.tab;
-    if (!t) return;
-    for (const b of $('tabs').querySelectorAll('button')) b.classList.toggle('on', b.dataset.tab === t);
-    $('tab-adjust').classList.toggle('hidden', t !== 'adjust');
-    $('tab-export').classList.toggle('hidden', t !== 'export');
+    if (t) showTab(t);
   });
   const menu = $('session-btn').parentElement;
   $('session-btn').addEventListener('click', (e) => { e.stopPropagation(); menu.classList.toggle('open'); });
@@ -227,7 +246,7 @@ async function init() {
   on('caps', () => view.fit());
   on('busy', (b) => { $('preview').disabled = b; });
   window.addEventListener('beforeunload', (e) => {
-    if (state.strips.length && !window.pywebview) e.preventDefault();
+    if (state.series.length && !window.pywebview) e.preventDefault();
   });
 
   await loadDevices();

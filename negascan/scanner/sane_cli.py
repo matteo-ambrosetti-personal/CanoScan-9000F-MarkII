@@ -20,7 +20,7 @@ from typing import Optional
 import numpy as np
 
 from ..models import Capabilities, Device, Rect, SourceInfo
-from .base import ScanCancelled, ScanRequest, ScanResult, ScannerError, to_uint16
+from .base import ScanCancelled, ScanRequest, ScanResult, ScannerError, fix_byte_order, to_uint16
 
 STANDARD_DPI = [75, 100, 150, 200, 300, 400, 600, 800, 1200, 1600, 2400, 3200, 4800, 9600]
 _OPT_RE = re.compile(r"^\s+(-{1,2}[A-Za-z][\w-]*)(\[=\((.*?)\)\])?\s*(.*?)\s*\[([^\[\]]*)\]\s*$")
@@ -361,7 +361,8 @@ class SaneCliBackend:
             img = img[..., :3]
         if req.progress:
             req.progress(1.0)
-        return ScanResult(image=to_uint16(img), dpi=req.dpi, area=req.area)
+        img, swapped = fix_byte_order(to_uint16(img))
+        return ScanResult(image=img, dpi=req.dpi, area=req.area, notes={"byte_swapped": swapped} if swapped else {})
 
 
 def doctor() -> str:

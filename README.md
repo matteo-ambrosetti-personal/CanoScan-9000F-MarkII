@@ -114,28 +114,37 @@ The simulator is always listed in the scanner menu, next to any real scanner.
 
 ## Workflow
 
-1. **Load the film** in the 9000F Mark II holder, emulsion side down, remove the white document
-   mat from the lid, and close it.
-2. Pick the **Holder** (35mm strips, 120 sizes or mounted slides) and the **Film** type in the
-   top bar, give the roll a name, then press **Preview**.
-3. Press **+ Strip** (or `A`), click the centre of the **first** frame of a strip, then the centre
-   of the **last** frame. Type the **number of shots** in the strip. The frames in between are
-   spaced evenly. Drag on the preview instead of clicking to draw a custom frame size.
-4. Repeat for every strip. If a strip was cut, select the first frame of the new piece and press
-   **Split here**. Press **Snap to gaps** to align the frames with the preview.
-5. Fine tune: drag a frame to move it (dragging the first or last frame re-spaces the strip,
-   Shift+drag moves the whole strip), drag a corner to resize, use the arrow keys to nudge
-   (Shift for 1 mm steps), double-click a frame number to skip it.
-6. Select a frame and use the **Adjust** tab. **Auto** measures the film base in the gaps between
-   frames and sets the black and white points; **Pick film base** lets you sample clear film by
-   hand. **Scan this frame** makes a sharper 600 or 1200 dpi preview of one frame. Use
-   **To this strip** / **To all frames** to reuse settings, and **Auto each frame** to set levels
-   frame by frame.
-7. In **Scan & export**, choose resolution, bit depth, format and folder, then press **Scan**.
-   Each frame is scanned on its own and saved as soon as it is done.
+The step bar under the toolbar shows where you are: **1 Preview · 2 Mark frames · 3 Adjust · 4 Export**.
 
-Keyboard: `A` add strip, `V` or `Esc` select tool, arrows nudge, `Space` include or skip the
-selected frame, `Tab` next frame. Mouse wheel zooms, drag empty space to pan, double-click fits.
+1. **Load the film** in the 9000F Mark II holder, emulsion side down, remove the white document
+   mat from the lid, and close it. Pick the **Holder** and **Film** type, name the roll, press
+   **Preview**.
+2. **Mark frames, one series per strip.** Press **+ Series** (or `A`) and drag a box around the
+   first frame of a strip (a click uses the holder's frame size). Then click on each next frame:
+   it gets the same size and, with **Keep in line** ticked, stays in the same column (↕) or row
+   (↔), so a click only sets its position along the strip. Press **Enter** or **Done** when the
+   strip is finished. Nothing is spaced automatically; when you want it, use:
+   - **Fill between…**: mark only the first and last frame, give the total number of shots, and
+     the frames in between are placed evenly;
+   - **Even spacing**: re-space the frames between the first and the last;
+   - **Snap to gaps**: line the frames up with the clear film between them.
+3. **Fine tune.** Drag a frame to move it (along the strip when locked; Alt+drag moves it freely,
+   Shift+drag moves the whole series), drag a corner to resize. Resizing changes only that frame
+   unless the series has **Same size** ticked; **Match size in series** applies one frame's size
+   to all. Arrow keys nudge, `S` skips a frame, Delete removes it, Cmd/Ctrl+Z undoes.
+4. **Orientation per series:** **Top of photos** (▲ ▶ ▼ ◀) says which edge of the frames is the
+   top of the pictures, and **Mirror** fixes film loaded the wrong way round. Exports are rotated
+   accordingly; a "TOP" bar on every frame shows the setting.
+5. **Adjust** in the right panel: **Auto** measures the film base and sets black and white
+   points; then tone and colour sliders. The filmstrip under the preview shows every frame as it
+   will come out.
+6. **Export:** **Export this frame** in the Adjust panel scans just the selected frame; the
+   **Scan & export** tab scans all included frames, this series, or the selected frame.
+
+If something looks wrong with a real scanner, **Session → Save diagnostics…** writes a zip to the
+Desktop with the scanner report and a sample of the raw data.
+
+Keyboard shortcuts: press `?` in the app.
 
 ## Notes on quality
 

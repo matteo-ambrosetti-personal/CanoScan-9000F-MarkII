@@ -8,8 +8,8 @@ import numpy as np
 from ..models import ProcessingParams, Rect
 from .pipeline import Resolved, as_float_rgb, crop_inset, downsample, to_working
 
-LOW_PCT = 0.2
-HIGH_PCT = 99.8
+LOW_PCT = 0.5
+HIGH_PCT = 99.5
 BORDER_PCT = 4.0  # ignore this much of each side when measuring a frame
 
 
@@ -76,19 +76,53 @@ def frame_interior(img: np.ndarray, params: ProcessingParams) -> np.ndarray:
     return crop_inset(img, BORDER_PCT)
 
 
+VALID_MIN = 4 / 65535  # below this a pixel is "no data" (dead column, holder edge)
+VALID_MAX = 0.995  # above this it is clipped / direct light
+
+
+def stride_sample(img: np.ndarray, max_px: int = 800) -> np.ndarray:
+    """Nearest-neighbour subsample: keeps zero / clipped pixels identifiable
+    (block averaging would smear them into plausible-looking values)."""
+    h, w = img.shape[:2]
+    step = max(1, int(np.ceil(max(h, w) / max_px)))
+    return img[::step, ::step]
+
+
+def valid_mask(f: np.ndarray) -> np.ndarray:
+    """Pixels that carry information: not zero, not clipped, in any channel."""
+    m = (f.min(axis=-1) > VALID_MIN) & (f.max(axis=-1) < VALID_MAX)
+    if m.mean() < 0.01:  # almost nothing valid: use everything rather than nothing
+        return np.ones(f.shape[:-1], dtype=bool)
+    return m
+
+
+def plausible_base(base: Optional[np.ndarray]) -> bool:
+    """A film base is clear film: it transmits a fair amount of light."""
+    if base is None:
+        return False
+    lum = float(np.asarray(base, np.float32) @ np.array([0.2126, 0.7152, 0.0722], np.float32))
+    return 0.02 <= lum <= 0.99
+
+
 def resolve(
     raw_frame: np.ndarray, params: ProcessingParams, film_base: Optional[np.ndarray] = None
 ) -> Resolved:
-    """Lock film base and levels for a frame; values given in params win over automatic ones."""
+    """Lock film base and levels for a frame; values given in params win over automatic ones.
+
+    Percentiles are taken over valid pixels only, so a few zero columns or
+    clipped holes cannot set the white or black point (which used to turn
+    whole exports black).
+    """
     base = np.array(params.film_base, dtype=np.float32) if params.film_base else film_base
-    if base is not None and params.film_type == "slide":
+    if base is not None and (params.film_type == "slide" or not plausible_base(base)):
         base = None
     have_low = params.levels_low is not None and len(params.levels_low) == 3
     have_high = params.levels_high is not None and len(params.levels_high) == 3
     if have_low and have_high:
         return Resolved(base, np.array(params.levels_low, np.float32), np.array(params.levels_high, np.float32))
-    sample = downsample(frame_interior(raw_frame, params), 800)
-    work = to_working(as_float_rgb(sample), params, base).reshape(-1, 3)
+    f = as_float_rgb(stride_sample(frame_interior(raw_frame, params), 800))
+    mask = valid_mask(f)
+    work = to_working(f, params, base)[mask].reshape(-1, 3)
     if params.film_type == "slide" or params.film_type == "bw_negative":
         lum = work.mean(axis=1)
         lo = np.full(3, np.percentile(lum, LOW_PCT), np.float32)
@@ -97,9 +131,9 @@ def resolve(
         lo = np.percentile(work, LOW_PCT, axis=0).astype(np.float32)
         hi = np.percentile(work, HIGH_PCT, axis=0).astype(np.float32)
         if base is not None:
-            # A measured film base is the true black point (density 0), keep a
-            # small margin for base fog.
-            lo = np.minimum(lo, np.maximum(0.0, lo * 0.5)).astype(np.float32)
+            # A measured film base is the true black point (density 0); keep a
+            # margin for base fog.
+            lo = np.maximum(0.0, lo * 0.5).astype(np.float32)
     if have_low:
         lo = np.array(params.levels_low, np.float32)
     if have_high:

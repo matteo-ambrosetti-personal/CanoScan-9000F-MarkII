@@ -56,7 +56,7 @@ def to_working(img: np.ndarray, params: ProcessingParams, film_base: Optional[np
     """Map float RGB scanner data to the working domain (see module doc)."""
     if params.film_type == "slide":
         return img
-    eps = 1e-5
+    eps = 1.0 / 65535  # one 16-bit step: density never exceeds ~4.8
     if params.film_type == "bw_negative":
         lum = img @ LUMA
         b = float(film_base @ LUMA) if film_base is not None else 1.0

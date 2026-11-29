@@ -26,7 +26,16 @@ from .models import (
     ScanJobRequest,
     SnapRequest,
 )
-from .processing.analysis import crop_mm, film_base_from_gaps, median_color, resolve
+from .processing.analysis import (
+    VALID_MAX,
+    VALID_MIN,
+    crop_mm,
+    film_base_from_gaps,
+    median_color,
+    plausible_base,
+    resolve,
+    stride_sample,
+)
 from .processing.pipeline import LUMA, Resolved, as_float_rgb, downsample, histogram, render, to_working
 from .scanner import ScannerError
 
@@ -42,20 +51,27 @@ def _jpeg(img8: np.ndarray, quality: int = 88) -> bytes:
 
 
 def overview_resolved(img: np.ndarray, params: ProcessingParams) -> Resolved:
-    """Levels for displaying the whole holder: ignore holder plastic and direct light."""
-    f = as_float_rgb(img)
+    """Levels for displaying the whole holder.
+
+    Holder plastic (darkest) and direct light (brightest) are left out using
+    thresholds taken from the image itself, so a dark real scan displays too.
+    """
+    f = as_float_rgb(stride_sample(img, 1200))
     lum = f @ LUMA
-    work = to_working(f, params, None)
-    mask = (lum > 0.03) & (lum < 0.92)
+    valid = (f.min(axis=-1) > VALID_MIN) & (f.max(axis=-1) < VALID_MAX)
+    if valid.sum() < 100:
+        valid = np.ones_like(lum, dtype=bool)
+    lo_t, hi_t = np.percentile(lum[valid], [15, 97])
+    mask = valid & (lum > lo_t) & (lum < hi_t)
     if mask.sum() < 100:
-        mask = np.ones_like(lum, dtype=bool)
-    w = work[mask]
+        mask = valid
+    work = to_working(f, params, None)[mask]
     if params.film_type == "color_negative":
-        lo = np.percentile(w, 1, axis=0)
-        hi = np.percentile(w, 99.5, axis=0)
+        lo = np.percentile(work, 1, axis=0)
+        hi = np.percentile(work, 99.5, axis=0)
     else:
-        lo = np.full(3, np.percentile(w.mean(axis=1), 1))
-        hi = np.full(3, np.percentile(w.mean(axis=1), 99.5))
+        lo = np.full(3, np.percentile(work.mean(axis=1), 1))
+        hi = np.full(3, np.percentile(work.mean(axis=1), 99.5))
     return Resolved(None, lo.astype(np.float32), np.maximum(hi, lo + 1e-3).astype(np.float32))
 
 
@@ -178,6 +194,10 @@ def create_app(backend) -> FastAPI:
         if base is None and params.film_base and params.film_type != "slide":
             base = np.array(params.film_base, np.float32)
             base_source = "kept"
+        if base is not None and not plausible_base(base):
+            # Too dark or too bright to be clear film (e.g. the box landed on holder plastic).
+            base, base_source = None, "rejected"
+            params = params.model_copy(update={"film_base": None})
         if base is not None:
             params = params.model_copy(update={"film_base": [float(v) for v in base]})
         raw, _, _ = _source(req.rect, req.frame_id)
@@ -241,6 +261,69 @@ def create_app(backend) -> FastAPI:
         if not job or frame_id not in job.thumbs:
             raise HTTPException(404, "No thumbnail")
         return Response(job.thumbs[frame_id], media_type="image/jpeg")
+
+    # -- diagnostics ----------------------------------------------------
+    @app.post("/api/diagnostics")
+    def diagnostics():
+        """Bundle what is needed to debug a scanner problem into a zip on the Desktop."""
+        import datetime as dt
+        import platform
+        import zipfile
+
+        import tifffile
+
+        from .scanner.sane_cli import doctor
+
+        stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+        desktop = Path.home() / "Desktop"
+        folder = desktop if desktop.is_dir() else Path.home()
+        path = folder / f"NegaScan-diagnostics-{stamp}.zip"
+
+        def tif_bytes(img: np.ndarray) -> bytes:
+            buf = io.BytesIO()
+            tifffile.imwrite(buf, img, compression="zlib")
+            return buf.getvalue()
+
+        with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+            info = {
+                "app_version": __version__,
+                "python": platform.python_version(),
+                "platform": platform.platform(),
+                "machine": platform.machine(),
+            }
+            ov = ws.overview
+            if ov is not None:
+                img = ov.image
+                info["overview"] = {
+                    "dpi": ov.dpi,
+                    "area": ov.area.model_dump(),
+                    "shape": list(img.shape),
+                    "dtype": str(img.dtype),
+                    "min": int(img.min()),
+                    "max": int(img.max()),
+                    "percentiles": [float(v) for v in np.percentile(stride_sample(img, 600), [1, 50, 99])],
+                }
+                z.writestr("overview_raw.tif", tif_bytes(stride_sample(img, 600)))
+            if ws.last_scan is not None:
+                raw, rect, dpi = ws.last_scan
+                info["last_scan"] = {"rect_mm": rect.model_dump(), "dpi": dpi, "shape": list(raw.shape)}
+                z.writestr("last_scan_raw.tif", tif_bytes(stride_sample(raw, 1500)))
+            sidecars = []
+            for job in sorted(jobs.jobs.values(), key=lambda j: -j.created)[:3]:
+                for it in job.items:
+                    sidecars += [f for f in it.get("files", []) if f.endswith(".json")]
+            for f in sidecars[:20]:
+                try:
+                    z.write(f, f"sidecars/{Path(f).name}")
+                except OSError:
+                    pass
+            try:
+                report = doctor()
+            except Exception as e:  # noqa: BLE001
+                report = f"doctor failed: {e}"
+            z.writestr("doctor.txt", report)
+            z.writestr("info.json", json.dumps(info, indent=2))
+        return {"path": str(path)}
 
     # -- sessions & layouts ---------------------------------------------
     def _store_call(fn, *a):

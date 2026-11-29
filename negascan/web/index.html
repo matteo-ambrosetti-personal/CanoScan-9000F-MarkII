@@ -50,10 +50,14 @@
         <button data-act="save-layout">Save frame layout&hellip;</button>
         <button data-act="open-layout">Load frame layout&hellip;</button>
         <hr>
+        <button data-act="diagnostics">Save diagnostics…</button>
+        <hr>
         <button data-act="new">New session</button>
       </div>
     </div>
+    <button id="help-btn" class="icon" title="Keyboard shortcuts">?</button>
   </header>
+  <nav class="steps" id="steps"></nav>
 
   <main class="layout">
     <aside class="panel left" id="plan-panel">
@@ -61,10 +65,11 @@
         <h2>Frames</h2>
         <div class="seg" id="tools">
           <button data-tool="select" class="on" title="Select, move and resize frames (V)">Select</button>
-          <button data-tool="add" title="Add a strip: click the first frame, then the last frame (A)">+ Strip</button>
+          <button data-tool="series" title="Mark a strip: draw the first frame, then click each next frame (A)">+ Series</button>
         </div>
       </div>
       <p class="hint" id="tool-hint"></p>
+      <button class="primary hidden" id="tool-done">Done marking (Enter)</button>
       <div id="strips"></div>
       <div class="plan-foot">
         <span id="plan-summary"></span>
@@ -83,6 +88,7 @@
         <button id="zoom-in" class="icon" title="Zoom in">+</button>
       </div>
       <canvas id="canvas"></canvas>
+      <div class="filmstrip hidden" id="filmstrip"></div>
       <div class="stage-status" id="stage-status"></div>
       <div class="progress-overlay hidden" id="preview-progress">
         <div class="bar"><div></div></div>
@@ -102,6 +108,24 @@
   </main>
 
   <div id="toast" class="toast hidden"></div>
+  <dialog id="help">
+    <h3>Shortcuts</h3>
+    <table class="keys">
+      <tr><td>A</td><td>Mark a new series (strip)</td></tr>
+      <tr><td>Enter / Esc / V</td><td>Finish marking, back to Select</td></tr>
+      <tr><td>Click, drag</td><td>Select and move a frame (stays in line when "Keep in line" is ticked)</td></tr>
+      <tr><td>Alt + drag</td><td>Move a frame freely</td></tr>
+      <tr><td>Shift + drag</td><td>Move the whole series</td></tr>
+      <tr><td>Drag a corner</td><td>Resize (only this frame unless "Same size")</td></tr>
+      <tr><td>Arrows</td><td>Nudge 0.1 mm (Shift: 1 mm, Alt: whole series)</td></tr>
+      <tr><td>S</td><td>Skip / include the selected frame</td></tr>
+      <tr><td>Delete</td><td>Remove the selected frame</td></tr>
+      <tr><td>Tab</td><td>Next frame</td></tr>
+      <tr><td>Cmd/Ctrl + Z</td><td>Undo (Shift: redo)</td></tr>
+      <tr><td>Space + drag, wheel</td><td>Pan, zoom</td></tr>
+    </table>
+    <form method="dialog" class="dialog-actions"><button class="primary">Close</button></form>
+  </dialog>
   <dialog id="dialog">
     <form method="dialog">
       <h3 id="dialog-title"></h3>

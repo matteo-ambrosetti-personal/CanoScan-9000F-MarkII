@@ -53,3 +53,19 @@ def test_build_command():
     cmd8 = be.build_command(req8, caps)
     assert cmd8[cmd8.index("--mode") + 1] == "Gray"
     assert cmd8[cmd8.index("-x") + 1] == "6.000"  # clamped to the scan area
+
+
+def test_byte_order_fix_detects_swapped_scans_only():
+    import numpy as np
+
+    from negascan.scanner.base import fix_byte_order
+    from negascan.scanner.mock import MockBackend
+
+    m = MockBackend(delay=0)
+    img = m.scan(ScanRequest(device="mock:x", area=Rect(x=60, y=20, w=40, h=60), dpi=300)).image
+    same, swapped = fix_byte_order(img)
+    assert not swapped and same is img
+    fixed, swapped = fix_byte_order(img.byteswap())
+    assert swapped and np.array_equal(fixed, img)
+    dark = (img // 40).astype(np.uint16)  # dark but correct data stays untouched
+    assert fix_byte_order(dark)[1] is False

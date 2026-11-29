@@ -1,101 +1,175 @@
-// Pure frame planning geometry (mirrors negascan/planner.py).
-// A strip stores the centres of its first and last frame, a frame size and a
-// count; frames in between are spaced evenly. Each frame may carry a small
-// manual offset (dx, dy) on top of the interpolated position.
+// Frame geometry. Frames are independent rectangles (mm) grouped into series,
+// one series per strip of film. Nothing is spaced automatically: "Fill
+// between", "Even spacing" and "Snap to gaps" are actions the user chooses.
 
 let seq = 0;
 export const uid = (p = 'f') => `${p}${Date.now().toString(36)}${(seq++).toString(36)}`;
 
-export const STRIP_COLORS = ['#e0893a', '#4fa3ff', '#57b67a', '#c678dd', '#e5c07b', '#56b6c2', '#e06c75'];
+export const SERIES_COLORS = ['#e0893a', '#4fa3ff', '#57b67a', '#c678dd', '#e5c07b', '#56b6c2', '#e06c75'];
 
-export function baseCenter(strip, i) {
-  const n = strip.count;
-  const t = n > 1 ? i / (n - 1) : 0;
+// Where the top of the photos is in the scan -> clockwise rotation on export.
+export const UP_ROTATION = { top: 0, right: 270, bottom: 180, left: 90 };
+
+export const cx = (r) => r.x + r.w / 2;
+export const cy = (r) => r.y + r.h / 2;
+const round = (v) => Math.round(v * 100) / 100;
+
+export function newSeries({ colorIndex = 0, axis = 'vertical' } = {}) {
   return {
-    cx: strip.first.cx + (strip.last.cx - strip.first.cx) * t,
-    cy: strip.first.cy + (strip.last.cy - strip.first.cy) * t,
+    id: uid('s'),
+    color: SERIES_COLORS[colorIndex % SERIES_COLORS.length],
+    axis, // direction the strip runs: 'vertical' | 'horizontal'
+    lockAxis: true, // frames move only along the axis, so they stay in line
+    syncSize: false, // resizing one frame resizes all
+    up: 'top', // which edge of the frames is the top of the photos
+    mirror: false,
+    frames: [],
   };
 }
 
-export function frameRect(strip, i) {
-  const c = baseCenter(strip, i);
-  const f = strip.frames[i] || { dx: 0, dy: 0 };
-  return { x: c.cx + f.dx - strip.w / 2, y: c.cy + f.dy - strip.h / 2, w: strip.w, h: strip.h };
+export function newFrame(rect, params) {
+  return { id: uid('f'), rect: { ...rect }, enabled: true, params: structuredClone(params) };
 }
 
-export function frameRects(strip) {
-  return strip.frames.map((_, i) => frameRect(strip, i));
+// Rectangle for the next frame of a series, placed where the user clicked:
+// same size as the previous frame and, when locked, in the same column/row.
+export function nextFrameRect(series, at) {
+  const prev = series.frames[series.frames.length - 1];
+  if (!prev) return null;
+  const { w, h } = prev.rect;
+  let x = at.x - w / 2;
+  let y = at.y - h / 2;
+  if (series.lockAxis) {
+    if (series.axis === 'vertical') x = prev.rect.x;
+    else y = prev.rect.y;
+  }
+  return { x: round(x), y: round(y), w, h };
 }
 
-export function pitch(strip) {
-  if (strip.count < 2) return 0;
-  return Math.hypot(strip.last.cx - strip.first.cx, strip.last.cy - strip.first.cy) / (strip.count - 1);
+// Constrain a move to the series axis when it is locked.
+export function constrain(series, dx, dy, free = false) {
+  if (free || !series.lockAxis) return [dx, dy];
+  return series.axis === 'vertical' ? [0, dy] : [dx, 0];
 }
 
-export function newFrame(params) {
-  return { id: uid('f'), dx: 0, dy: 0, enabled: true, params: structuredClone(params) };
+export function moveFrame(series, frame, dx, dy, free = false) {
+  const [mx, my] = constrain(series, dx, dy, free);
+  frame.rect.x = round(frame.rect.x + mx);
+  frame.rect.y = round(frame.rect.y + my);
 }
 
-export function makeStrip({ first, last, w, h, count, params, colorIndex = 0 }) {
-  const strip = { id: uid('s'), first, last, w, h, count: 0, frames: [], color: STRIP_COLORS[colorIndex % STRIP_COLORS.length] };
-  setCount(strip, count, params);
-  return strip;
+export function moveSeries(series, dx, dy) {
+  for (const f of series.frames) {
+    f.rect.x = round(f.rect.x + dx);
+    f.rect.y = round(f.rect.y + dy);
+  }
 }
 
-// Change the number of frames; existing frames (and their settings) are kept.
-export function setCount(strip, count, params) {
-  count = Math.max(1, Math.min(60, Math.round(count)));
-  const proto = strip.frames.length ? strip.frames[strip.frames.length - 1].params : params;
-  while (strip.frames.length < count) strip.frames.push(newFrame(proto));
-  strip.frames.length = count;
-  strip.count = count;
+// Apply a new size to one frame (anchored rect already computed by the
+// caller), and to the others only if the series keeps sizes in sync.
+export function resizeFrame(series, frame, rect) {
+  const w = Math.max(2, round(rect.w));
+  const h = Math.max(2, round(rect.h));
+  frame.rect = { x: round(rect.x), y: round(rect.y), w, h };
+  if (series.syncSize) matchSize(series, frame);
 }
 
-// Re-anchor a strip on given absolute frame centres, keeping every frame where it is.
-export function rebase(strip, centers) {
-  strip.count = centers.length;
-  strip.first = { ...centers[0] };
-  strip.last = { ...centers[centers.length - 1] };
-  centers.forEach((c, i) => {
-    const b = baseCenter(strip, i);
-    strip.frames[i].dx = c.cx - b.cx;
-    strip.frames[i].dy = c.cy - b.cy;
+// Give every frame the size of `frame`, each keeping its own centre.
+export function matchSize(series, frame) {
+  const { w, h } = frame.rect;
+  for (const f of series.frames) {
+    if (f === frame) continue;
+    const c = { x: cx(f.rect), y: cy(f.rect) };
+    f.rect = { x: round(c.x - w / 2), y: round(c.y - h / 2), w, h };
+  }
+}
+
+// Replace the frames between the first and the last with `count` evenly
+// spaced frames in total (first and last included), all the first's size.
+export function fillBetween(series, count) {
+  const n = Math.max(2, Math.min(60, Math.round(count)));
+  const fr = series.frames;
+  if (fr.length < 2) return false;
+  const first = fr[0];
+  const last = fr[fr.length - 1];
+  const { w, h } = first.rect;
+  const a = { x: cx(first.rect), y: cy(first.rect) };
+  const b = { x: cx(last.rect), y: cy(last.rect) };
+  if (series.lockAxis) {
+    if (series.axis === 'vertical') b.x = a.x;
+    else b.y = a.y;
+  }
+  const middle = [];
+  for (let i = 1; i < n - 1; i++) {
+    const t = i / (n - 1);
+    const old = fr[i] && fr[i] !== last ? fr[i] : null;
+    const f = old || newFrame(first.rect, first.params);
+    f.rect = { x: round(a.x + (b.x - a.x) * t - w / 2), y: round(a.y + (b.y - a.y) * t - h / 2), w, h };
+    middle.push(f);
+  }
+  last.rect = { x: round(b.x - w / 2), y: round(b.y - h / 2), w, h };
+  series.frames = [first, ...middle, last];
+  return true;
+}
+
+// Keep first and last where they are and space the others evenly between.
+export function evenOut(series) {
+  const fr = series.frames;
+  if (fr.length < 3) return false;
+  const a = { x: cx(fr[0].rect), y: cy(fr[0].rect) };
+  const b = { x: cx(fr[fr.length - 1].rect), y: cy(fr[fr.length - 1].rect) };
+  fr.forEach((f, i) => {
+    const t = i / (fr.length - 1);
+    f.rect.x = round(a.x + (b.x - a.x) * t - f.rect.w / 2);
+    f.rect.y = round(a.y + (b.y - a.y) * t - f.rect.h / 2);
   });
+  return true;
 }
 
-export function centers(strip) {
-  return strip.frames.map((_, i) => {
-    const r = frameRect(strip, i);
-    return { cx: r.x + r.w / 2, cy: r.y + r.h / 2 };
-  });
+export function pitch(series) {
+  const fr = series.frames;
+  if (fr.length < 2) return 0;
+  let sum = 0;
+  for (let i = 1; i < fr.length; i++) sum += Math.hypot(cx(fr[i].rect) - cx(fr[i - 1].rect), cy(fr[i].rect) - cy(fr[i - 1].rect));
+  return sum / (fr.length - 1);
 }
 
-// Split so that frame `at` starts a new strip. Returns the new strip.
-export function splitStrip(strip, at, colorIndex) {
-  if (at <= 0 || at >= strip.count) return null;
-  const cs = centers(strip);
-  const tail = {
-    id: uid('s'), w: strip.w, h: strip.h, color: STRIP_COLORS[colorIndex % STRIP_COLORS.length],
-    frames: strip.frames.slice(at), count: 0, first: null, last: null,
-  };
-  rebase(tail, cs.slice(at));
-  strip.frames = strip.frames.slice(0, at);
-  rebase(strip, cs.slice(0, at));
-  return tail;
+// Processing parameters as exported: the series decides the orientation.
+export function effectiveParams(series, frame) {
+  return { ...frame.params, rotate: UP_ROTATION[series.up] ?? 0, flip_h: !!series.mirror, flip_v: false };
 }
 
-// Clear manual offsets so frames are evenly spaced again.
-export function resetOffsets(strip) {
-  for (const f of strip.frames) { f.dx = 0; f.dy = 0; }
-}
-
-export function hitFrame(strips, x, y) {
-  for (let s = strips.length - 1; s >= 0; s--) {
-    const strip = strips[s];
-    for (let i = strip.frames.length - 1; i >= 0; i--) {
-      const r = frameRect(strip, i);
-      if (x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h) return { strip, index: i };
+export function hitFrame(seriesList, x, y) {
+  for (let s = seriesList.length - 1; s >= 0; s--) {
+    const series = seriesList[s];
+    for (let i = series.frames.length - 1; i >= 0; i--) {
+      const r = series.frames[i].rect;
+      if (x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h) return { series, frame: series.frames[i], index: i };
     }
   }
   return null;
+}
+
+// Sessions saved by 0.1/0.2 stored strips as first/last centres + count + offsets.
+export function migrateStrip(strip, colorIndex) {
+  const s = newSeries({ colorIndex });
+  s.color = strip.color || s.color;
+  const n = strip.count || strip.frames?.length || 0;
+  const vertical = Math.abs(strip.last.cy - strip.first.cy) >= Math.abs(strip.last.cx - strip.first.cx);
+  s.axis = vertical ? 'vertical' : 'horizontal';
+  s.syncSize = true;
+  (strip.frames || []).slice(0, n).forEach((f, i) => {
+    const t = n > 1 ? i / (n - 1) : 0;
+    const c = {
+      x: strip.first.cx + (strip.last.cx - strip.first.cx) * t + (f.dx || 0),
+      y: strip.first.cy + (strip.last.cy - strip.first.cy) * t + (f.dy || 0),
+    };
+    const params = { ...(f.params || {}) };
+    delete params.rotate; delete params.flip_h; delete params.flip_v;
+    s.frames.push({
+      id: f.id || uid('f'), enabled: f.enabled !== false, params,
+      rect: { x: round(c.x - strip.w / 2), y: round(c.y - strip.h / 2), w: strip.w, h: strip.h },
+    });
+  });
+  return s;
 }

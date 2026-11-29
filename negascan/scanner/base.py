@@ -39,6 +39,7 @@ class ScanResult:
     image: np.ndarray
     dpi: int
     area: Rect
+    notes: dict = field(default_factory=dict)  # e.g. {"byte_swapped": True}
 
 
 class ScannerBackend(Protocol):
@@ -59,3 +60,31 @@ def to_uint16(img: np.ndarray) -> np.ndarray:
     if np.issubdtype(img.dtype, np.floating):
         return (np.clip(img, 0, 1) * 65535 + 0.5).astype(np.uint16)
     return img.astype(np.uint16)
+
+
+def _roughness(img: np.ndarray) -> float:
+    """Mean neighbour difference relative to the spread: low for real images."""
+    v = img.astype(np.float32)
+    if v.ndim == 3:
+        v = v.mean(axis=-1)
+    d = np.abs(np.diff(v, axis=1)).mean() + np.abs(np.diff(v, axis=0)).mean()
+    return float(d / (v.std() + 1e-6))
+
+
+def fix_byte_order(img: np.ndarray) -> tuple[np.ndarray, bool]:
+    """Detect 16-bit data delivered in the wrong byte order and fix it.
+
+    Byte-swapped samples put the noisy low byte in the high position, which
+    makes the image far rougher than a real photograph. Swap only when the
+    swapped version is clearly smoother.
+    """
+    if img.dtype != np.uint16 or img.size < 64:
+        return img, False
+    h, w = img.shape[:2]
+    c = img[h // 4 : h - h // 4 : max(1, h // 400), w // 4 : w - w // 4 : max(1, w // 400)]
+    if c.size < 64:
+        return img, False
+    swapped = c.byteswap()
+    if _roughness(swapped) < 0.5 * _roughness(c):
+        return img.byteswap(), True
+    return img, False
