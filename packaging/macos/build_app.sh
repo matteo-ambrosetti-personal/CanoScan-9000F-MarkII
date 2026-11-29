@@ -66,10 +66,24 @@ for p in app.rglob("*"):
     if magic not in (b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe"):
         continue
     out = subprocess.run(["otool", "-l", str(p)], capture_output=True, text=True).stdout
-    for m in re.finditer(r"(?:minos|version) (\d+)\.(\d+)", out):
-        v = (int(m.group(1)), int(m.group(2)))
-        if v > worst and v[0] < 30:
-            worst, where = v, str(p.relative_to(app))
+    # Only the deployment target counts: `minos` in LC_BUILD_VERSION, or
+    # `version` in the older LC_VERSION_MIN_MACOSX. Other "version" lines
+    # (e.g. a linked library's "current version") are not macOS versions.
+    cmd = ""
+    for line in out.splitlines():
+        line = line.strip()
+        if line.startswith("cmd "):
+            cmd = line.split()[1]
+            continue
+        m = None
+        if cmd == "LC_BUILD_VERSION":
+            m = re.match(r"minos (\d+)\.(\d+)", line)
+        elif cmd == "LC_VERSION_MIN_MACOSX":
+            m = re.match(r"version (\d+)\.(\d+)", line)
+        if m:
+            v = (int(m.group(1)), int(m.group(2)))
+            if v > worst:
+                worst, where = v, str(p.relative_to(app))
 print(f"Minimum macOS needed by the bundle: {worst[0]}.{worst[1]} ({where})")
 EOF
 
