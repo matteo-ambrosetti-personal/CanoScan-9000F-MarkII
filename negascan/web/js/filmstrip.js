@@ -23,11 +23,15 @@ export function initFilmstrip() {
       const el = document.createElement('button');
       el.className = 'thumb' + (sel?.frame === frame ? ' sel' : '') + (frame.enabled ? '' : ' off');
       el.style.setProperty('--strip-color', series.color);
-      el.title = frame.enabled ? 'Click to select' : 'Skipped (not scanned with "All included")';
+      el.title = frame.enabled ? 'Click to select, double-click to edit' : 'Skipped (not scanned with "All included")';
       const c = cache.get(frame.id);
       const img = c?.src ? `<img src="${c.src}" alt="">` : `<span class="ph">${state.overview.available ? '…' : ''}</span>`;
       el.innerHTML = `${img}<span class="cap">${seriesNumber(series)}·${index + 1}</span>`;
-      el.addEventListener('click', () => { select(series, frame); emit('reveal', frame.rect); });
+      // The strip is redrawn on selection, so count clicks instead of using dblclick.
+      el.addEventListener('click', (e) => {
+        select(series, frame);
+        if (e.detail >= 2) emit('open-editor'); else emit('reveal', frame.rect);
+      });
       root.appendChild(el);
     }
   }

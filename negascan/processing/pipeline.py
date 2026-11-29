@@ -166,17 +166,84 @@ def apply_geometry(img: np.ndarray, params: ProcessingParams) -> np.ndarray:
     return np.ascontiguousarray(img)
 
 
-def render(raw: np.ndarray, params: ProcessingParams, res: Resolved, out_dtype=np.float32) -> np.ndarray:
-    """Full pipeline on a (cropped) raw image. Processes in row chunks to bound memory."""
+def despeckle(v: np.ndarray, threshold: float = 0.06) -> np.ndarray:
+    """Remove isolated dots: a pixel brighter than all 8 neighbours (or darker
+    than all of them) by more than ``threshold`` takes their median. Real edges
+    always have neighbours on both sides, so they are left alone."""
+    h, w = v.shape[:2]
+    if h < 3 or w < 3:
+        return v
+    p = np.pad(v, ((1, 1), (1, 1), (0, 0)), mode="edge")
+    out = np.empty_like(v)
+    step = 128
+    for y0 in range(0, h, step):
+        y1 = min(h, y0 + step)
+        n = y1 - y0
+        centre = v[y0:y1]
+        nb = np.stack([p[y0 + 1 + dy : y0 + 1 + dy + n, 1 + dx : 1 + dx + w]
+                       for dy in (-1, 0, 1) for dx in (-1, 0, 1) if dy or dx])
+        nmax, nmin = nb.max(axis=0), nb.min(axis=0)
+        spot = ((centre - nmax) > threshold) | ((nmin - centre) > threshold)
+        if spot.any():
+            med = np.median(nb, axis=0)
+            out[y0:y1] = np.where(spot, med, centre)
+        else:
+            out[y0:y1] = centre
+    return out
+
+
+def noise_radii(params: ProcessingParams, dpi: Optional[float]) -> tuple[int, int]:
+    """Blur radii (pixels) for chroma and luma noise reduction, scaled to the
+    resolution so the effect is the same on the film whatever the dpi."""
+    if not dpi:
+        return 0, 0
+    scale = dpi / 2400.0
+    rc = int(round(params.denoise_chroma * 8 * scale)) if params.denoise_chroma > 0 else 0
+    rl = int(round(params.denoise_luma * 3 * scale)) if params.denoise_luma > 0 else 0
+    return rc, rl
+
+
+def denoise(v: np.ndarray, params: ProcessingParams, rc: int, rl: int) -> np.ndarray:
+    """Colour noise reduction: smooth the colour difference channels and keep
+    luminance (detail) untouched; optional light luminance smoothing."""
+    if rc <= 0 and rl <= 0:
+        return v
+    y = v @ np.array([0.299, 0.587, 0.114], dtype=np.float32)
+    cb = v[..., 2] - y
+    cr = v[..., 0] - y
+    if rc > 0:
+        cb = _blur(cb, rc)
+        cr = _blur(cr, rc)
+    if rl > 0:
+        y = y + params.denoise_luma * (_blur(y, rl) - y)
+    r = y + cr
+    b = y + cb
+    g = (y - 0.299 * r - 0.114 * b) / 0.587
+    return np.clip(np.stack([r, g, b], axis=-1), 0, 1).astype(np.float32)
+
+
+def render(
+    raw: np.ndarray, params: ProcessingParams, res: Resolved, out_dtype=np.float32, dpi: Optional[float] = None
+) -> np.ndarray:
+    """Full pipeline on a (cropped) raw image. Processes in row chunks to bound memory.
+
+    ``dpi`` is the resolution of ``raw``; it scales noise reduction (skipped when unknown).
+    """
     raw = crop_inset(raw, params.crop_inset)
     h, w = raw.shape[:2]
     out = np.empty((h, w, 3), dtype=out_dtype)
-    margin = 8 if params.sharpen > 0 else 0
+    rc, rl = noise_radii(params, dpi)
+    margin = (8 if params.sharpen > 0 else 0) + 3 * max(rc, rl) + (2 if params.despeckle else 0)
     for y0 in range(0, h, CHUNK_ROWS):
         y1 = min(h, y0 + CHUNK_ROWS)
         a0, a1 = max(0, y0 - margin), min(h, y1 + margin)
         chunk = as_float_rgb(raw[a0:a1])
         v = _tone(to_working(chunk, params, res.film_base), params, res)
+        if params.despeckle:
+            v = despeckle(v)
+        v = denoise(v, params, rc, rl)
+        if params.output == "bw" or params.film_type == "bw_negative":
+            v = np.repeat((v @ LUMA)[..., None], 3, -1)
         if params.sharpen > 0:
             v = np.clip(v + params.sharpen * (v - _blur(v, 1)), 0, 1)
         v = v[y0 - a0 : y0 - a0 + (y1 - y0)]

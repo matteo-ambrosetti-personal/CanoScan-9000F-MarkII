@@ -37,6 +37,7 @@ export const api = {
   list: (kind) => request('GET', `/api/${kind}`),
   load: (kind, name) => request('GET', `/api/${kind}/${encodeURIComponent(name)}`),
   save: (kind, name, data) => request('PUT', `/api/${kind}/${encodeURIComponent(name)}`, data),
+  filename: (template, fields) => request('POST', '/api/filename', { template, fields }),
 };
 
 // Native helpers, present only inside the NegaScan Mac app (pywebview).

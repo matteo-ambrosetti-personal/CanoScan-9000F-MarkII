@@ -13,11 +13,12 @@ from fastapi import Body, FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import __version__, planner, store
+from . import __version__, export, planner, store
 from .holders import HOLDERS
 from .jobs import Capture, JobManager, Workspace
 from .models import (
     AnalyzeRequest,
+    FilenameRequest,
     FramePreviewRequest,
     PreviewRequest,
     ProcessingParams,
@@ -165,7 +166,8 @@ def create_app(backend) -> FastAPI:
         raw, dpi, kind = _source(req.rect, req.frame_id)
         resolved = resolve(raw, req.params)
         small = downsample(raw, req.max_px)
-        img8 = render(small, req.params, resolved, out_dtype=np.uint8)
+        eff_dpi = dpi * small.shape[1] / max(1, raw.shape[1])  # resolution of the downsampled image
+        img8 = render(small, req.params, resolved, out_dtype=np.uint8, dpi=eff_dpi)
         out = {
             "image": "data:image/jpeg;base64," + base64.b64encode(_jpeg(img8)).decode(),
             "width": int(img8.shape[1]),
@@ -261,6 +263,12 @@ def create_app(backend) -> FastAPI:
         if not job or frame_id not in job.thumbs:
             raise HTTPException(404, "No thumbnail")
         return Response(job.thumbs[frame_id], media_type="image/jpeg")
+
+    @app.post("/api/filename")
+    def filename(req: FilenameRequest):
+        """Preview a file name template with the values a frame would get."""
+        name, ok = export.format_name_checked(req.template, **req.fields)
+        return {"name": name, "ok": ok, "fields": export.FIELDS}
 
     # -- diagnostics ----------------------------------------------------
     @app.post("/api/diagnostics")

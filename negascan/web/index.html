@@ -99,7 +99,7 @@
 
     <aside class="panel right">
       <div class="tabs" id="tabs">
-        <button data-tab="adjust" class="on">Adjust</button>
+        <button data-tab="adjust" class="on">Frame</button>
         <button data-tab="export">Scan &amp; export</button>
       </div>
       <div class="tab" id="tab-adjust"></div>
@@ -107,6 +107,7 @@
     </aside>
   </main>
 
+  <div id="editor" class="editor hidden"></div>
   <div id="toast" class="toast hidden"></div>
   <dialog id="help">
     <h3>Shortcuts</h3>
@@ -121,6 +122,7 @@
       <tr><td>S</td><td>Skip / include the selected frame</td></tr>
       <tr><td>Delete</td><td>Remove the selected frame</td></tr>
       <tr><td>Tab</td><td>Next frame</td></tr>
+      <tr><td>E / double-click</td><td>Open the frame editor (← → next/previous, Esc closes)</td></tr>
       <tr><td>Cmd/Ctrl + Z</td><td>Undo (Shift: redo)</td></tr>
       <tr><td>Space + drag, wheel</td><td>Pan, zoom</td></tr>
     </table>

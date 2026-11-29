@@ -53,7 +53,8 @@ def test_full_workflow(client, tmp_path):
     assert fin["status"] == "done", fin
     assert all(it["status"] == "done" for it in fin["items"])
     tif = out / "test_1-01.tif"
-    assert tif.exists() and (out / "test_1-01_raw.tif").exists() and (out / "test_1-01.json").exists()
+    assert tif.exists() and (out / "test_1-01_raw.tif").exists()
+    assert not list(out.glob("*.json")) and not (out / "settings").exists()  # sidecars are opt-in
     with tifffile.TiffFile(tif) as t:
         img = t.asarray()
         xres = t.pages[0].tags["XResolution"].value
@@ -133,3 +134,26 @@ def test_preview_fits_short_scans(tmp_path, monkeypatch):
         w = min(from_preview.shape[1], direct.shape[1])
         diff = np.abs(from_preview[:h, :w] - direct[:h, :w]).mean() / 65535
         assert diff < 0.02, diff
+
+
+def test_per_frame_export_settings_names_and_sidecars(client, tmp_path):
+    dev = "mock:canoscan9000f"
+    wait(client, client.post("/api/preview", json={"device": dev, "dpi": 75}).json()["id"])
+    rect = {"x": 67.5, "y": 64, "w": 24, "h": 36}
+    frames = [
+        {"id": "a", "label": "S1-01", "strip": 1, "index": 1, "rect": rect, "params": {"rotate": 90}},
+        {"id": "b", "label": "S1-02", "strip": 1, "index": 2, "rect": rect, "params": {},
+         "dpi": 300, "format": "png", "name": "{roll}-{frame:02d}_{dpi}dpi_{width}x{height}_{film}_{color}"},
+    ]
+    out = tmp_path / "o"
+    body = {"device": dev, "dpi": 600, "format": "jpeg", "output_dir": str(out), "roll": "r",
+            "filename_template": "{roll}_{label}_{dpi}", "frames": frames, "save_sidecar": True}
+    fin = wait(client, client.post("/api/jobs", json=body).json()["id"])
+    assert fin["status"] == "done", fin
+    assert (out / "r_S1-01_600.jpg").exists()
+    assert (out / "r-02_300dpi_283x425_C41_color.png").exists()
+    assert (out / "settings" / "r_S1-01_600.json").exists()
+    from PIL import Image
+    assert Image.open(out / "r_S1-01_600.jpg").size == (850, 567)
+    r = client.post("/api/filename", json={"template": "{roll}_{nope}", "fields": {"roll": "x", "strip": 1, "frame": 2}}).json()
+    assert r["ok"] is False and r["name"] == "x_1-02"

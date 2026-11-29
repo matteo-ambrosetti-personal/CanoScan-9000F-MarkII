@@ -27,8 +27,37 @@ export function newSeries({ colorIndex = 0, axis = 'vertical' } = {}) {
   };
 }
 
-export function newFrame(rect, params) {
-  return { id: uid('f'), rect: { ...rect }, enabled: true, params: structuredClone(params) };
+export const DEFAULT_EXPORT = { useDefaults: true, format: 'tiff16', dpi: 2400, depth: 16, name: '' };
+
+// A new frame copies orientation, settings and export choices from `proto`
+// (the previous frame of the series) when given.
+export function newFrame(rect, params, proto = null) {
+  return {
+    id: uid('f'), rect: { ...rect }, enabled: true,
+    params: structuredClone(params),
+    up: proto?.up || 'top',
+    mirror: !!proto?.mirror,
+    export: structuredClone(proto?.export || DEFAULT_EXPORT),
+  };
+}
+
+// Rotating the picture clockwise makes the edge on the left the new top.
+export const ROTATE_CW = { top: 'left', left: 'bottom', bottom: 'right', right: 'top' };
+export const ROTATE_CCW = { top: 'right', right: 'bottom', bottom: 'left', left: 'top' };
+
+// Value shared by all frames of a series, or null when they differ.
+export function common(series, get) {
+  const vals = new Set(series.frames.map(get));
+  return vals.size === 1 ? [...vals][0] : null;
+}
+
+// Make sure a frame has every field (sessions from older versions).
+export function normalizeFrame(frame, series) {
+  frame.up ??= series?.up || 'top';
+  frame.mirror ??= !!series?.mirror;
+  frame.export = { ...DEFAULT_EXPORT, ...(frame.export || {}) };
+  frame.enabled ??= true;
+  return frame;
 }
 
 // Rectangle for the next frame of a series, placed where the user clicked:
@@ -103,7 +132,7 @@ export function fillBetween(series, count) {
   for (let i = 1; i < n - 1; i++) {
     const t = i / (n - 1);
     const old = fr[i] && fr[i] !== last ? fr[i] : null;
-    const f = old || newFrame(first.rect, first.params);
+    const f = old || newFrame(first.rect, first.params, first);
     f.rect = { x: round(a.x + (b.x - a.x) * t - w / 2), y: round(a.y + (b.y - a.y) * t - h / 2), w, h };
     middle.push(f);
   }
@@ -134,9 +163,11 @@ export function pitch(series) {
   return sum / (fr.length - 1);
 }
 
-// Processing parameters as exported: the series decides the orientation.
+// Processing parameters as exported, with the frame's own orientation.
 export function effectiveParams(series, frame) {
-  return { ...frame.params, rotate: UP_ROTATION[series.up] ?? 0, flip_h: !!series.mirror, flip_v: false };
+  const up = frame.up || series?.up || 'top';
+  const mirror = frame.mirror ?? series?.mirror ?? false;
+  return { ...frame.params, rotate: UP_ROTATION[up] ?? 0, flip_h: !!mirror, flip_v: false };
 }
 
 export function hitFrame(seriesList, x, y) {
@@ -166,10 +197,10 @@ export function migrateStrip(strip, colorIndex) {
     };
     const params = { ...(f.params || {}) };
     delete params.rotate; delete params.flip_h; delete params.flip_v;
-    s.frames.push({
+    s.frames.push(normalizeFrame({
       id: f.id || uid('f'), enabled: f.enabled !== false, params,
       rect: { x: round(c.x - strip.w / 2), y: round(c.y - strip.h / 2), w: strip.w, h: strip.h },
-    });
+    }, s));
   });
   return s;
 }

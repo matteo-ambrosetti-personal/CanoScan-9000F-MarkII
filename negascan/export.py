@@ -16,13 +16,34 @@ def safe_name(s: str) -> str:
     return s or "scan"
 
 
+FORMAT_LABEL = {"tiff16": "tif16", "tiff8": "tif8", "jpeg": "jpg", "png": "png"}
+FILM_LABEL = {"color_negative": "C41", "bw_negative": "BW", "slide": "E6"}
+DEFAULT_TEMPLATE = "{roll}_{strip}-{frame:02d}"
+FIELDS = ["roll", "strip", "frame", "n", "label", "date", "time", "dpi", "format", "depth",
+          "film", "color", "width", "height", "wmm", "hmm"]
+
+
 def format_name(template: str, **fields) -> str:
-    fields.setdefault("date", _dt.date.today().isoformat())
+    return format_name_checked(template, **fields)[0]
+
+
+def format_name_checked(template: str, **fields) -> tuple[str, bool]:
+    """Fill a file name template. Returns (name, ok); on a bad template the
+    default pattern is used and ok is False."""
+    now = _dt.datetime.now()
+    fields.setdefault("date", now.date().isoformat())
+    fields.setdefault("time", now.strftime("%H%M%S"))
+    for k in FIELDS:
+        fields.setdefault(k, "")
     try:
-        name = template.format(**fields)
-    except (KeyError, IndexError, ValueError):
-        name = "{roll}_{strip}-{frame:02d}".format(**fields)
-    return safe_name(name)
+        name, ok = template.format(**fields), True
+    except (KeyError, IndexError, ValueError, AttributeError):
+        try:
+            name = DEFAULT_TEMPLATE.format(**fields)
+        except (ValueError, TypeError):
+            name = "scan"
+        ok = False
+    return safe_name(name), ok
 
 
 def unique_path(path: Path) -> Path:
@@ -104,7 +125,10 @@ def write_raw(raw16: np.ndarray, path: Path, dpi: int) -> Path:
     return path
 
 
-def write_sidecar(path: Path, data: dict) -> Path:
-    p = path.with_suffix(".json")
+def write_sidecar(image_path: Path, data: dict) -> Path:
+    """Settings used for an image, in a "settings" folder next to it."""
+    folder = image_path.parent / "settings"
+    folder.mkdir(parents=True, exist_ok=True)
+    p = folder / (image_path.stem + ".json")
     p.write_text(json.dumps(data, indent=2))
     return p

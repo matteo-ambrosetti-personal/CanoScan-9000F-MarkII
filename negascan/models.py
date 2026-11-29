@@ -61,6 +61,9 @@ class ProcessingParams(BaseModel):
     flip_h: bool = False
     flip_v: bool = False
     crop_inset: float = 0.0  # percent trimmed from every side, 0..20
+    denoise_chroma: float = 0.5  # 0..1 colour noise reduction
+    denoise_luma: float = 0.0  # 0..1 luminance smoothing
+    despeckle: bool = True  # remove isolated bright/dark/coloured dots
 
 
 class Device(BaseModel):
@@ -136,6 +139,11 @@ class FrameJob(BaseModel):
     index: int = 1  # 1 based frame number within the strip
     rect: Rect
     params: ProcessingParams
+    # Per-frame export overrides (None = use the job's settings).
+    dpi: Optional[int] = None
+    format: Optional[ExportFormat] = None
+    depth: Optional[Literal[8, 16]] = None
+    name: Optional[str] = None  # file name template for this frame
 
 
 class ScanJobRequest(BaseModel):
@@ -145,8 +153,14 @@ class ScanJobRequest(BaseModel):
     depth: Literal[8, 16] = 16
     format: ExportFormat = "tiff16"
     save_raw: bool = False
+    save_sidecar: bool = False  # settings .json in <output>/settings/
     jpeg_quality: int = 95
     output_dir: str
     roll: str = "roll"
     filename_template: str = "{roll}_{strip}-{frame:02d}"
     frames: list[FrameJob]
+
+
+class FilenameRequest(BaseModel):
+    template: str
+    fields: dict = {}

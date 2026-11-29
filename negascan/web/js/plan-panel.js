@@ -4,7 +4,7 @@ import {
   state, emit, on, select, selected, seriesNumber, defaultParams, toast, dialog, findSeries, checkpoint, undo, redo,
   holder,
 } from './state.js';
-import { pitch, fillBetween, evenOut, matchSize, moveFrame, moveSeries, resizeFrame, cx, cy } from './planner.js';
+import { fillBetween, evenOut, matchSize, moveFrame, moveSeries, resizeFrame, common } from './planner.js';
 import { api } from './api.js';
 
 const HINTS = {
@@ -63,6 +63,8 @@ export function initPlanPanel() {
     el.style.setProperty('--strip-color', series.color);
     const n = seriesNumber(series);
     const sizes = new Set(series.frames.map((f) => `${f.rect.w}×${f.rect.h}`));
+    const upAll = common(series, (f) => f.up);
+    const mirrorAll = common(series, (f) => !!f.mirror);
     const sizeText = sizes.size === 1 ? `${[...sizes][0]} mm` : 'mixed sizes';
     el.innerHTML = `
       <div class="strip-head"><span class="dot"></span><span class="name">Series ${n}</span>
@@ -77,9 +79,9 @@ export function initPlanPanel() {
         <label title="Resizing one frame resizes all frames of this series"><input type="checkbox" data-f="sync" ${series.syncSize ? 'checked' : ''}> Same size</label>
       </div>
       <div class="opt-row">
-        <span class="muted">Top of photos</span>
-        <div class="seg mini">${UP_LABELS.map(([v, s, t]) => `<button data-up="${v}" class="${series.up === v ? 'on' : ''}" title="${t} of the frame is the top of the picture">${s}</button>`).join('')}</div>
-        <label title="Film was loaded the wrong way round (emulsion up)"><input type="checkbox" data-f="mirror" ${series.mirror ? 'checked' : ''}> Mirror</label>
+        <span class="muted" title="Sets all frames of this series; each frame can then be changed on its own">Top of photos${upAll === null ? ' (mixed)' : ''}</span>
+        <div class="seg mini">${UP_LABELS.map(([v, s, t]) => `<button data-up="${v}" class="${upAll === v ? 'on' : ''}" title="All frames: ${t.toLowerCase()} of the frame is the top of the picture">${s}</button>`).join('')}</div>
+        <label title="All frames: film was loaded the wrong way round (emulsion up)"><input type="checkbox" data-f="mirror" ${mirrorAll ? 'checked' : ''}> Mirror</label>
       </div>
       <div class="chips"></div>
       <div class="strip-actions">
@@ -109,9 +111,23 @@ export function initPlanPanel() {
       }
       emit('change');
     });
-    el.querySelector('[data-f=mirror]').addEventListener('change', (e) => { checkpoint(); series.mirror = e.target.checked; emit('change'); emit('frame-edited'); });
+    const mirrorBox = el.querySelector('[data-f=mirror]');
+    mirrorBox.indeterminate = mirrorAll === null;
+    mirrorBox.addEventListener('change', (e) => {
+      checkpoint();
+      series.mirror = e.target.checked;
+      for (const f of series.frames) f.mirror = e.target.checked;
+      emit('change'); emit('frame-edited');
+    });
     for (const b of el.querySelectorAll('[data-axis]')) b.addEventListener('click', () => { checkpoint(); series.axis = b.dataset.axis; emit('change'); });
-    for (const b of el.querySelectorAll('[data-up]')) b.addEventListener('click', () => { checkpoint(); series.up = b.dataset.up; emit('change'); emit('frame-edited'); });
+    for (const b of el.querySelectorAll('[data-up]')) {
+      b.addEventListener('click', () => {
+        checkpoint();
+        series.up = b.dataset.up; // default for frames added later
+        for (const f of series.frames) f.up = b.dataset.up;
+        emit('change'); emit('frame-edited');
+      });
+    }
     el.querySelector('.strip-actions').addEventListener('click', (e) => action(e.target.closest('button')?.dataset.act, series));
     el.querySelector('[data-act=delete]').addEventListener('click', () => action('delete', series));
     return el;
@@ -170,6 +186,7 @@ export function initPlanPanel() {
         <label>H <input type="number" step="0.1" min="2" data-k="h" value="${r.h}"></label>
       </div>
       <div class="strip-actions">
+        <button class="small primary" data-act="edit" title="Open the full-screen editor for this frame (E or double-click)">Edit frame…</button>
         <button class="small" data-act="match" title="Give all frames of this series this size">Match size in series</button>
         <button class="small" data-act="skip">${sel.frame.enabled ? 'Skip' : 'Include'}</button>
         <button class="small danger" data-act="remove" title="Delete key">Remove</button>
@@ -185,6 +202,7 @@ export function initPlanPanel() {
         emit('change'); emit('frame-edited');
       });
     }
+    el.querySelector('[data-act=edit]').addEventListener('click', () => emit('open-editor'));
     el.querySelector('[data-act=match]').addEventListener('click', () => { checkpoint(); matchSize(sel.series, sel.frame); emit('change'); emit('frame-edited'); });
     el.querySelector('[data-act=skip]').addEventListener('click', () => { checkpoint(); sel.frame.enabled = !sel.frame.enabled; emit('change'); });
     el.querySelector('[data-act=remove]').addEventListener('click', removeSelected);
@@ -222,6 +240,7 @@ export function initPlanPanel() {
     }
     if (mod) return;
     if (e.key === 'a' || e.key === 'A') { setTool('series'); return; }
+    if ((e.key === 'e' || e.key === 'E') && selected()) { emit('open-editor'); return; }
     if (e.key === 'v' || e.key === 'V' || e.key === 'Escape' || e.key === 'Enter') { setTool('select'); return; }
     const s = selected();
     if (!s) return;

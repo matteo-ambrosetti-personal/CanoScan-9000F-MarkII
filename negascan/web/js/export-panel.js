@@ -51,9 +51,12 @@ export function initExport() {
         <label for="ex-dir">Save to</label>
         <div class="row" style="flex-wrap:nowrap"><input id="ex-dir" type="text" value="${escapeAttr(sc.output_dir)}" spellcheck="false" style="flex:1">${desktop.available ? '<button class="small" id="ex-pick">Choose…</button>' : ''}</div>
         <label for="ex-tpl">File names</label>
-        <input id="ex-tpl" type="text" value="${escapeAttr(sc.filename_template)}" spellcheck="false" title="Fields: {roll} {strip} {frame} {n} {label} {date}">
+        <input id="ex-tpl" type="text" value="${escapeAttr(sc.filename_template)}" spellcheck="false">
       </div>
+      <div class="muted">Name fields: {roll} {strip} {frame} {n} {label} {dpi} {format} {depth} {film} {color} {width} {height} {wmm} {hmm} {date} {time}. A frame can have its own name in the editor.</div>
+      <div class="mono" id="ex-name-preview"></div>
       <label class="row"><input type="checkbox" id="ex-raw" ${sc.save_raw ? 'checked' : ''}><span>Also save the raw scan (linear, not inverted)</span></label>
+      <label class="row"><input type="checkbox" id="ex-sidecar" ${sc.save_sidecar ? 'checked' : ''}><span>Save the settings of each image (.json) in a "settings" folder</span></label>
       <div class="mono" id="ex-estimate"></div>
       <button class="primary" id="ex-go">Scan</button>
       <div class="row hidden" id="ex-progress"><div class="bar" style="flex:1"><div></div></div><button class="small" id="ex-cancel">Cancel</button></div>
@@ -83,11 +86,35 @@ export function initExport() {
       if (dir) { sc.output_dir = dir; $('#ex-dir').value = dir; }
     });
     $('#ex-reveal')?.addEventListener('click', () => desktop.reveal(lastOutput || sc.output_dir));
-    $('#ex-tpl').addEventListener('change', (e) => { sc.filename_template = e.target.value.trim() || '{roll}_{strip}-{frame:02d}'; });
+    $('#ex-tpl').addEventListener('input', (e) => { sc.filename_template = e.target.value.trim() || '{roll}_{strip}-{frame:02d}'; namePreview(); });
     $('#ex-raw').addEventListener('change', (e) => { sc.save_raw = e.target.checked; });
+    $('#ex-sidecar').addEventListener('change', (e) => { sc.save_sidecar = e.target.checked; });
+    namePreview();
     $('#ex-go').addEventListener('click', () => start(chosen(), $('#ex-go')));
     $('#ex-cancel').addEventListener('click', () => currentJob && api.cancelJob(currentJob));
     estimate();
+  }
+
+  // Example of the pattern, filled with the first frame to scan.
+  let nameSeq = 0;
+  async function namePreview() {
+    const el = root.querySelector('#ex-name-preview');
+    const first = chosen()[0];
+    if (!el || !first) { if (el) el.textContent = ''; return; }
+    const id = ++nameSeq;
+    const sc = state.scan;
+    const r = first.frame.rect;
+    try {
+      const res = await api.filename(sc.filename_template, {
+        roll: state.roll, strip: seriesNumber(first.series), frame: first.index + 1, n: 1, label: frameLabel(first.series, first.index),
+        dpi: sc.dpi, format: { tiff16: 'tif16', tiff8: 'tif8', jpeg: 'jpg', png: 'png' }[sc.format], depth: sc.format === 'tiff16' ? 16 : sc.depth,
+        film: 'C41', color: 'color', width: Math.round(r.w / 25.4 * sc.dpi), height: Math.round(r.h / 25.4 * sc.dpi),
+        wmm: Math.round(r.w * 10) / 10, hmm: Math.round(r.h * 10) / 10,
+      });
+      if (id !== nameSeq) return;
+      el.textContent = `e.g. ${res.name}${res.ok ? '' : '  (unknown field: the default pattern will be used)'}`;
+      el.classList.toggle('warn', !res.ok);
+    } catch { /* ignore */ }
   }
 
   // Frames picked by the "What to scan" choice.
@@ -102,10 +129,16 @@ export function initExport() {
   }
 
   function toJobFrames(list) {
-    return list.map(({ series, frame, index }) => ({
-      id: frame.id, label: frameLabel(series, index), strip: seriesNumber(series), index: index + 1,
-      rect: frame.rect, params: effectiveParams(series, frame),
-    }));
+    return list.map(({ series, frame, index }) => {
+      const ex = frame.export || {};
+      const own = ex.useDefaults === false;
+      return {
+        id: frame.id, label: frameLabel(series, index), strip: seriesNumber(series), index: index + 1,
+        rect: frame.rect, params: effectiveParams(series, frame),
+        ...(own ? { dpi: ex.dpi, format: ex.format, depth: ex.format === 'tiff16' ? 16 : 8 } : {}),
+        ...(ex.name ? { name: ex.name } : {}),
+      };
+    });
   }
 
   function estimate() {

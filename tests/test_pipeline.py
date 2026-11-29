@@ -112,3 +112,30 @@ def test_implausible_film_base_is_ignored():
     res = resolve(raw, p)
     assert res.film_base is None
     assert 0.2 < float(render(raw, p, res).mean()) < 0.8
+
+
+def test_noise_reduction_removes_colour_noise_and_dots_but_keeps_edges():
+    from negascan.processing.pipeline import denoise, despeckle, noise_radii
+
+    rng = np.random.default_rng(1)
+    h, w = 120, 160
+    sky = np.zeros((h, w, 3), np.float32) + np.array([0.2, 0.3, 0.6], np.float32)
+    sky[:, w // 2 :] = [0.8, 0.8, 0.7]  # a hard edge
+    noisy = sky + rng.normal(0, 0.03, sky.shape).astype(np.float32)
+    dots = rng.integers(0, h * w, 40)
+    noisy.reshape(-1, 3)[dots] = [1.0, 0.1, 0.9]  # coloured specks
+    noisy = noisy.clip(0, 1)
+    p = ProcessingParams(denoise_chroma=0.5)
+    rc, rl = noise_radii(p, 2400)
+    clean = denoise(despeckle(noisy), p, rc, rl)
+
+    def chroma_var(img):
+        y = img @ np.array([0.299, 0.587, 0.114], np.float32)
+        return float(np.var(img[10:-10, 10 : w // 2 - 10, 2] - y[10:-10, 10 : w // 2 - 10]))
+
+    assert chroma_var(clean) < chroma_var(noisy) / 3
+    assert np.abs(clean.reshape(-1, 3)[dots] - [1.0, 0.1, 0.9]).max(axis=1).min() > 0.3  # dots gone
+    # Luminance across the edge stays sharp: a 2-pixel transition.
+    lum = clean @ np.array([0.299, 0.587, 0.114], np.float32)
+    row = lum[h // 2]
+    assert row[w // 2 + 1] - row[w // 2 - 2] > 0.4

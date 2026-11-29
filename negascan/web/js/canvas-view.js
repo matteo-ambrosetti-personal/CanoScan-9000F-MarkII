@@ -30,7 +30,12 @@ export class CanvasView {
     canvas.addEventListener('pointerup', (e) => this.onUp(e));
     canvas.addEventListener('pointerleave', () => { this.mouse = null; this.draw(); });
     canvas.addEventListener('wheel', (e) => this.onWheel(e), { passive: false });
-    canvas.addEventListener('dblclick', (e) => { if (state.tool === 'select' && !hitFrame(state.series, this.toMM(e).x, this.toMM(e).y)) this.fit(); });
+    canvas.addEventListener('dblclick', (e) => {
+      if (state.tool !== 'select') return;
+      const p = this.toMM(e);
+      const hit = hitFrame(state.series, p.x, p.y);
+      if (hit) { select(hit.series, hit.frame); emit('open-editor'); } else this.fit();
+    });
     canvas.addEventListener('contextmenu', (e) => e.preventDefault());
     for (const evt of ['change', 'selection', 'tool', 'geometry']) on(evt, () => this.draw());
     on('overview', () => this.loadImage(true));
@@ -227,13 +232,13 @@ export class CanvasView {
         state.series.push(series);
         state.addingTo = series.id;
       }
-      const f = newFrame(rect, defaultParams());
+      const f = newFrame(rect, defaultParams(), state.newFrameDefaults);
       series.frames.push(f);
       select(series, f);
     } else {
       const rect = nextFrameRect(series, b);
       const proto = series.frames[series.frames.length - 1];
-      const f = newFrame(rect, proto.params);
+      const f = newFrame(rect, proto.params, proto);
       series.frames.push(f);
       select(series, f);
     }
@@ -393,7 +398,7 @@ export class CanvasView {
       }
       ctx.strokeRect(x, y, w, h);
       ctx.setLineDash([]);
-      this.paintTop(ctx, series, x, y, w, h, isSel);
+      this.paintTop(ctx, series, f.up || series.up, x, y, w, h, isSel);
       const label = `${n}·${i + 1}`;
       ctx.font = `${Math.max(10, Math.min(14, this.scale * 3))}px sans-serif`;
       const tw = ctx.measureText(label).width;
@@ -411,11 +416,10 @@ export class CanvasView {
   }
 
   // Bar and "TOP" on the edge that is the top of the photo.
-  paintTop(ctx, series, x, y, w, h, isSel) {
+  paintTop(ctx, series, up, x, y, w, h, isSel) {
     const t = Math.max(3, Math.min(6, this.scale * 0.8));
     ctx.fillStyle = isSel ? '#ffffff' : series.color;
     ctx.globalAlpha = 0.9;
-    const up = series.up;
     if (up === 'top') ctx.fillRect(x, y, w, t);
     else if (up === 'bottom') ctx.fillRect(x, y + h - t, w, t);
     else if (up === 'left') ctx.fillRect(x, y, t, h);

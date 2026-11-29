@@ -3,7 +3,7 @@
 export const DEFAULT_PARAMS = {
   film_type: 'color_negative', output: 'color', film_base: null, levels_low: null, levels_high: null,
   exposure: 0, brightness: 0, contrast: 0, gamma: 1, black: 0, white: 1, temperature: 0, tint: 0,
-  saturation: 1, sharpen: 0, crop_inset: 0,
+  saturation: 1, sharpen: 0, crop_inset: 0, denoise_chroma: 0.5, denoise_luma: 0, despeckle: true,
 };
 
 export const state = {
@@ -20,7 +20,7 @@ export const state = {
   sel: null, // { seriesId, frameId }
   tool: 'select', // 'select' | 'series' | 'base'
   addingTo: null, // series id while marking frames of a series
-  scan: { dpi: 2400, depth: 16, format: 'tiff16', save_raw: false, output_dir: '', filename_template: '{roll}_{strip}-{frame:02d}', jpeg_quality: 95, scope: 'all' },
+  scan: { dpi: 2400, depth: 16, format: 'tiff16', save_raw: false, save_sidecar: false, output_dir: '', filename_template: '{roll}_{strip}-{frame:02d}', jpeg_quality: 95, scope: 'all' },
   exported: false,
   sessionName: '',
 };

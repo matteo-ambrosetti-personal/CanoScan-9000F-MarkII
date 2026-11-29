@@ -134,12 +134,23 @@ The step bar under the toolbar shows where you are: **1 Preview · 2 Mark frames
    to all. Arrow keys nudge, `S` skips a frame, Delete removes it, Cmd/Ctrl+Z undoes.
 4. **Orientation per series:** **Top of photos** (▲ ▶ ▼ ◀) says which edge of the frames is the
    top of the pictures, and **Mirror** fixes film loaded the wrong way round. Exports are rotated
-   accordingly; a "TOP" bar on every frame shows the setting.
-5. **Adjust** in the right panel: **Auto** measures the film base and sets black and white
-   points; then tone and colour sliders. The filmstrip under the preview shows every frame as it
-   will come out.
-6. **Export:** **Export this frame** in the Adjust panel scans just the selected frame; the
-   **Scan & export** tab scans all included frames, this series, or the selected frame.
+   accordingly; a "TOP" bar on every frame shows the setting. The series buttons set all
+   frames at once; each frame can then be turned on its own.
+5. **Edit each frame** in the full-screen editor (double-click a frame, press `E`, or
+   **Edit frame…**): a large picture on the left and every setting of that frame on the right.
+   Each frame has its own orientation, mirror, film type, colour or black and white output,
+   tone and colour sliders, noise reduction, size, export format and resolution, and file name.
+   **Copy settings of this frame** applies chosen groups (orientation, colour, noise, export,
+   size) to the series or to all frames. ← and → move between frames.
+6. **Noise:** colour noise reduction (on by default) smooths the coloured specks that come from
+   the scanner sensor and film grain in smooth areas such as sky, without softening detail;
+   **Remove isolated dots** cleans single bright or coloured pixels. Both are scaled to the scan
+   resolution, so judge them on the export or on a **Sharper preview**.
+7. **Export:** **Export this frame** scans just the selected frame; the **Scan & export** tab
+   scans all included frames, this series, or the selected frame. File names can use
+   `{roll} {strip} {frame} {n} {label} {dpi} {format} {depth} {film} {color} {width} {height}
+   {wmm} {hmm} {date} {time}`. The settings of each image can be saved as a `.json` file in a
+   `settings` folder (off by default).
 
 If something looks wrong with a real scanner, **Session → Save diagnostics…** writes a zip to the
 Desktop with the scanner report and a sample of the raw data.

@@ -233,49 +233,66 @@ class JobManager:
                 self._update(job, message=f"Scanning {fr.label} ({i + 1}/{n})", progress=i / n)
                 p = fr.params
                 color = not (p.film_type == "bw_negative")
+                dpi = fr.dpi or req.dpi
+                fmt = fr.format or req.format
+                depth = fr.depth or req.depth
+                if fmt == "tiff16":
+                    depth = 16
 
                 def prog(x, i=i):
                     self._update(job, progress=(i + 0.85 * x) / n)
 
                 try:
-                    res = self._scan(job, req.device, fr.rect, req.dpi, color, req.depth, source, prog)
+                    res = self._scan(job, req.device, fr.rect, dpi, color, depth, source, prog)
                     item["status"] = "processing"
                     self._update(job)
                     # Lock levels on the same pixels the preview used, so the result matches.
                     ref = self.ws.source_for(fr.rect, fr.id)
                     resolved = resolve(ref[0] if ref else res.image, p)
                     levels_source = "preview" if ref else "final scan"
-                    out16 = render(res.image, p, resolved, out_dtype=np.uint16)
+                    out16 = render(res.image, p, resolved, out_dtype=np.uint16, dpi=res.dpi)
                     mean = float(downsample(out16, 256).mean()) / 65535
                     if (mean < 0.02 or mean > 0.98) and ref is not None:
                         # The preview-based levels don't fit this scan (frame moved,
                         # preview too coarse...): measure on the scan itself.
                         retry = resolve(res.image, p.model_copy(update={"levels_low": None, "levels_high": None}))
-                        out_retry = render(res.image, p, retry, out_dtype=np.uint16)
+                        out_retry = render(res.image, p, retry, out_dtype=np.uint16, dpi=res.dpi)
                         mean_retry = float(downsample(out_retry, 256).mean()) / 65535
                         if abs(mean_retry - 0.5) < abs(mean - 0.5):
                             resolved, out16, levels_source = retry, out_retry, "final-scan fallback"
                     self.ws.last_scan = (res.image, fr.rect, res.dpi)
-                    if req.depth == 8:
+                    if depth == 8:
                         out16 = (out16 >> 8).astype(np.uint16) * 257
                     name = export.format_name(
-                        req.filename_template,
+                        fr.name or req.filename_template,
                         roll=req.roll,
                         strip=fr.strip,
                         frame=fr.index,
                         n=i + 1,
                         label=fr.label,
+                        dpi=res.dpi,
+                        format=export.FORMAT_LABEL.get(fmt, fmt),
+                        depth=depth,
+                        film=export.FILM_LABEL.get(p.film_type, p.film_type),
+                        color="bw" if (p.output == "bw" or p.film_type == "bw_negative") else "color",
+                        width=int(out16.shape[1]),
+                        height=int(out16.shape[0]),
+                        wmm=round(fr.rect.w, 1),
+                        hmm=round(fr.rect.h, 1),
                     )
                     base_path = out_dir / name
-                    files = [export.write_image(out16, base_path, req.format, req.dpi, req.jpeg_quality)]
+                    files = [export.write_image(out16, base_path, fmt, res.dpi, req.jpeg_quality)]
                     if req.save_raw:
-                        files.append(export.write_raw(res.image, files[0], req.dpi))
-                    sidecar = export.write_sidecar(
+                        files.append(export.write_raw(res.image, files[0], res.dpi))
+                    if req.save_sidecar:
+                        files.append(export.write_sidecar(
                         files[0],
                         {
                             "frame": fr.label,
                             "rect_mm": fr.rect.model_dump(),
-                            "dpi": req.dpi,
+                            "dpi": res.dpi,
+                            "format": fmt,
+                            "depth": depth,
                             "device": req.device,
                             "source": source,
                             "params": p.model_dump(),
@@ -284,8 +301,7 @@ class JobManager:
                             "scanner_notes": res.notes,
                             "app_version": __version__,
                         },
-                    )
-                    files.append(sidecar)
+                        ))
                     small = downsample(out16, 240)
                     job.thumbs[fr.id] = _jpeg((small >> 8).astype(np.uint8))
                     item["files"] = [str(f) for f in files]

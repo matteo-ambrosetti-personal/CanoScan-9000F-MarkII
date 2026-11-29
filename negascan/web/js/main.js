@@ -4,7 +4,8 @@ import { CanvasView } from './canvas-view.js';
 import { initPlanPanel } from './plan-panel.js';
 import { initAdjust } from './adjust.js';
 import { initExport } from './export-panel.js';
-import { migrateStrip, newSeries } from './planner.js';
+import { migrateStrip, newSeries, normalizeFrame } from './planner.js';
+import { initEditor } from './editor.js';
 import { initFilmstrip } from './filmstrip.js';
 import { initSteps } from './steps.js';
 
@@ -96,7 +97,7 @@ function fillHolders() {
 
 function serialize(withParams = true) {
   return {
-    version: 2,
+    version: 3,
     holderId: state.holderId,
     filmType: state.filmType,
     roll: state.roll,
@@ -122,11 +123,11 @@ function applySession(data, { layoutOnly = false } = {}) {
   checkpoint();
   // Version 1 files stored interpolated strips; convert them to explicit frames.
   const loaded = data.series || (data.strips || []).map((s, i) => migrateStrip(s, i));
-  state.series = loaded.map((s, i) => ({
-    ...newSeries({ colorIndex: i }),
-    ...s,
-    frames: s.frames.map((f) => ({ ...f, params: (!layoutOnly && f.params) || defaultParams() })),
-  }));
+  state.series = loaded.map((s, i) => {
+    const series = { ...newSeries({ colorIndex: i }), ...s };
+    series.frames = s.frames.map((f) => normalizeFrame({ ...f, params: { ...defaultParams(), ...((!layoutOnly && f.params) || {}) } }, series));
+    return series;
+  });
   state.sel = null;
   emit('selection');
   emit('change');
@@ -189,6 +190,7 @@ async function init() {
   initAdjust();
   initExport();
   initFilmstrip();
+  initEditor();
   const showTab = (t) => {
     for (const b of $('tabs').querySelectorAll('button')) b.classList.toggle('on', b.dataset.tab === t);
     $('tab-adjust').classList.toggle('hidden', t !== 'adjust');
