@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "negascan"
+version = "0.1.0"
+description = "Local web app for scanning colour and B&W film negatives and slides (built for the Canon CanoScan 9000F Mark II)"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+  "fastapi>=0.110",
+  "uvicorn>=0.27",
+  "numpy>=1.24",
+  "pillow>=10.0",
+  "tifffile>=2023.7.10",
+  "pydantic>=2.5",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=7", "httpx>=0.25"]
+
+[project.scripts]
+negascan = "negascan.__main__:main"
+
+[tool.setuptools]
+include-package-data = true
+
+[tool.setuptools.packages.find]
+include = ["negascan*"]
+
+[tool.setuptools.package-data]
+negascan = ["web/**/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

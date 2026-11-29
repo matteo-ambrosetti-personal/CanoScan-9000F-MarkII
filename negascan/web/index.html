@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>NegaScan</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='6' y='2' width='20' height='28' rx='2' fill='%23c8742f'/%3E%3Crect x='10' y='6' width='12' height='9' fill='%23222'/%3E%3Crect x='10' y='17' width='12' height='9' fill='%23222'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">Nega<span>Scan</span></div>
+    <label class="field">
+      <span>Scanner</span>
+      <select id="device"></select>
+    </label>
+    <button id="refresh-devices" class="icon" title="Look for scanners again">&#x21bb;</button>
+    <label class="field">
+      <span>Holder</span>
+      <select id="holder"></select>
+    </label>
+    <label class="field">
+      <span>Film</span>
+      <select id="film-type">
+        <option value="color_negative">Colour negative</option>
+        <option value="bw_negative">B&amp;W negative</option>
+        <option value="slide">Slide (positive)</option>
+      </select>
+    </label>
+    <label class="field">
+      <span>Roll</span>
+      <input id="roll" type="text" value="roll01" size="10" spellcheck="false">
+    </label>
+    <div class="spacer"></div>
+    <label class="field">
+      <span>Preview</span>
+      <select id="preview-dpi">
+        <option value="75">75 dpi</option>
+        <option value="150" selected>150 dpi</option>
+        <option value="300">300 dpi</option>
+      </select>
+    </label>
+    <button id="preview" class="primary">Preview</button>
+    <div class="menu">
+      <button id="session-btn">Session &#x25BE;</button>
+      <div class="menu-list" id="session-menu">
+        <button data-act="save">Save session&hellip;</button>
+        <button data-act="open">Open session&hellip;</button>
+        <hr>
+        <button data-act="save-layout">Save frame layout&hellip;</button>
+        <button data-act="open-layout">Load frame layout&hellip;</button>
+        <hr>
+        <button data-act="new">New session</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="layout">
+    <aside class="panel left" id="plan-panel">
+      <div class="panel-head">
+        <h2>Frames</h2>
+        <div class="seg" id="tools">
+          <button data-tool="select" class="on" title="Select, move and resize frames (V)">Select</button>
+          <button data-tool="add" title="Add a strip: click the first frame, then the last frame (A)">+ Strip</button>
+        </div>
+      </div>
+      <p class="hint" id="tool-hint"></p>
+      <div id="strips"></div>
+      <div class="plan-foot">
+        <span id="plan-summary"></span>
+      </div>
+    </aside>
+
+    <section class="stage">
+      <div class="stage-bar">
+        <div class="seg" id="view-mode">
+          <button data-mode="positive" class="on" title="Show the preview inverted">Positive</button>
+          <button data-mode="raw" title="Show the raw scanner image">Raw</button>
+        </div>
+        <div class="spacer"></div>
+        <button id="zoom-out" class="icon" title="Zoom out">&minus;</button>
+        <button id="zoom-fit" title="Fit to window">Fit</button>
+        <button id="zoom-in" class="icon" title="Zoom in">+</button>
+      </div>
+      <canvas id="canvas"></canvas>
+      <div class="stage-status" id="stage-status"></div>
+      <div class="progress-overlay hidden" id="preview-progress">
+        <div class="bar"><div></div></div>
+        <span></span>
+        <button class="small" id="preview-cancel">Cancel</button>
+      </div>
+    </section>
+
+    <aside class="panel right">
+      <div class="tabs" id="tabs">
+        <button data-tab="adjust" class="on">Adjust</button>
+        <button data-tab="export">Scan &amp; export</button>
+      </div>
+      <div class="tab" id="tab-adjust"></div>
+      <div class="tab hidden" id="tab-export"></div>
+    </aside>
+  </main>
+
+  <div id="toast" class="toast hidden"></div>
+  <dialog id="dialog">
+    <form method="dialog">
+      <h3 id="dialog-title"></h3>
+      <div id="dialog-body"></div>
+      <div class="dialog-actions">
+        <button value="cancel">Cancel</button>
+        <button value="ok" class="primary" id="dialog-ok">OK</button>
+      </div>
+    </form>
+  </dialog>
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>

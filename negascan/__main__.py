@@ -1,0 +1,49 @@
+"""Command line entry point: ``python -m negascan`` or ``negascan``."""
+from __future__ import annotations
+
+import argparse
+import threading
+import webbrowser
+
+
+def main(argv: list[str] | None = None) -> None:
+    ap = argparse.ArgumentParser(prog="negascan", description="Scan film negatives and slides from your browser.")
+    sub = ap.add_subparsers(dest="cmd")
+    serve = sub.add_parser("serve", help="start the web app (default)")
+    for p in (ap, serve):
+        p.add_argument("--host", default="127.0.0.1", help="interface to listen on (default 127.0.0.1)")
+        p.add_argument("--port", type=int, default=8765)
+        p.add_argument(
+            "--backend",
+            choices=["auto", "sane", "mock", "twain"],
+            default="auto",
+            help="scanner backend; the simulator is always available alongside the real one",
+        )
+        p.add_argument("--mock-holder", choices=["35mm", "120", "slides"], default="35mm")
+        p.add_argument("--mock-delay", type=float, default=1.0, help="simulated seconds per scan")
+        p.add_argument("--no-browser", action="store_true", help="do not open a browser window")
+    sub.add_parser("doctor", help="check the scanner setup (SANE) and print device options")
+    args = ap.parse_args(argv)
+
+    if args.cmd == "doctor":
+        from .scanner.sane_cli import doctor
+
+        print(doctor())
+        return
+
+    import uvicorn
+
+    from .app import create_app
+    from .scanner import make_backend
+
+    backend = make_backend(args.backend, args.mock_holder, args.mock_delay)
+    app = create_app(backend)
+    url = f"http://{args.host}:{args.port}/"
+    print(f"NegaScan running at {url}  (Ctrl+C to stop)")
+    if not args.no_browser:
+        threading.Timer(1.2, lambda: webbrowser.open(url)).start()
+    uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
+
+
+if __name__ == "__main__":
+    main()

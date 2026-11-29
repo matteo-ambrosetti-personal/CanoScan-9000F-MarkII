@@ -1,0 +1,204 @@
+"""Negative / slide conversion pipeline.
+
+Stages:
+  1. working domain: negatives -> optical density relative to the film base
+     (``-log10(T / base)``), slides -> linear transmission;
+  2. per-channel black/white points (removes the orange mask and casts);
+  3. back to linear light, exposure, white balance, saturation, B&W mix;
+  4. sRGB encoding, output levels, brightness, gamma, contrast curve;
+  5. sharpening and geometry (crop inset, rotation, flips).
+
+The same code renders interactive previews (on a downsampled image) and the
+final high-resolution scans, so what you see is what you export.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Optional
+
+import numpy as np
+
+from ..models import ProcessingParams
+
+LUMA = np.array([0.2126, 0.7152, 0.0722], dtype=np.float32)
+DENSITY_RANGE = 2.4  # log10 exposure range mapped to the output (about 8 stops)
+CHUNK_ROWS = 512
+
+
+@dataclass
+class Resolved:
+    """Analysis values locked for a frame (film base and per-channel levels)."""
+
+    film_base: Optional[np.ndarray]
+    low: np.ndarray
+    high: np.ndarray
+
+    def as_dict(self) -> dict:
+        return {
+            "film_base": None if self.film_base is None else [round(float(v), 6) for v in self.film_base],
+            "levels_low": [round(float(v), 5) for v in self.low],
+            "levels_high": [round(float(v), 5) for v in self.high],
+        }
+
+
+def as_float_rgb(raw: np.ndarray) -> np.ndarray:
+    img = raw.astype(np.float32)
+    if raw.dtype == np.uint16:
+        img *= 1.0 / 65535.0
+    elif raw.dtype == np.uint8:
+        img *= 1.0 / 255.0
+    if img.ndim == 2:
+        img = np.repeat(img[..., None], 3, -1)
+    return img
+
+
+def to_working(img: np.ndarray, params: ProcessingParams, film_base: Optional[np.ndarray]) -> np.ndarray:
+    """Map float RGB scanner data to the working domain (see module doc)."""
+    if params.film_type == "slide":
+        return img
+    eps = 1e-5
+    if params.film_type == "bw_negative":
+        lum = img @ LUMA
+        b = float(film_base @ LUMA) if film_base is not None else 1.0
+        d = -np.log10(np.maximum(lum, eps) / max(b, eps))
+        return np.repeat(d[..., None], 3, -1)
+    base = film_base if film_base is not None else np.ones(3, dtype=np.float32)
+    return -np.log10(np.maximum(img, eps) / np.maximum(base, eps).astype(np.float32))
+
+
+def downsample(img: np.ndarray, max_px: int) -> np.ndarray:
+    """Block-average downsampling so the longest side is <= max_px."""
+    h, w = img.shape[:2]
+    f = int(np.ceil(max(h, w) / max_px)) if max_px > 0 else 1
+    if f <= 1:
+        return img
+    hh, ww = (h // f) * f, (w // f) * f
+    if hh == 0 or ww == 0:
+        return img
+    v = img[:hh, :ww].astype(np.float32)
+    shape = (hh // f, f, ww // f, f) + v.shape[2:]
+    out = v.reshape(shape).mean(axis=(1, 3))
+    if np.issubdtype(img.dtype, np.integer):
+        out = (out + 0.5).astype(img.dtype)
+    return out
+
+
+def _srgb_encode(x: np.ndarray) -> np.ndarray:
+    x = np.clip(x, 0, 1)
+    return np.where(x <= 0.0031308, 12.92 * x, 1.055 * np.power(x, 1 / 2.4) - 0.055).astype(np.float32)
+
+
+def _box_blur(v: np.ndarray, r: int, axis: int) -> np.ndarray:
+    if r <= 0:
+        return v
+    pad = [(0, 0)] * v.ndim
+    pad[axis] = (r, r)
+    p = np.pad(v, pad, mode="edge")
+    n = v.shape[axis]
+    acc = np.zeros_like(v)
+    for k in range(2 * r + 1):
+        acc += np.take(p, np.arange(k, k + n), axis=axis)
+    return acc / (2 * r + 1)
+
+
+def _blur(v: np.ndarray, r: int = 1) -> np.ndarray:
+    for _ in range(3):
+        v = _box_blur(_box_blur(v, r, 0), r, 1)
+    return v
+
+
+def _tone(work: np.ndarray, params: ProcessingParams, res: Resolved) -> np.ndarray:
+    """Working domain -> display-encoded output (float 0..1)."""
+    span = np.maximum(res.high - res.low, 1e-4)
+    pos = (work - res.low) / span
+    if params.film_type == "slide":
+        lin = np.clip(pos, 0, None)
+    else:
+        floor = 10.0 ** (-DENSITY_RANGE)
+        lin = (np.power(10.0, (np.clip(pos, -0.2, 1.5) - 1.0) * DENSITY_RANGE) - floor) / (1 - floor)
+        lin = np.clip(lin, 0, None).astype(np.float32)
+    if params.exposure:
+        lin = lin * float(2.0 ** params.exposure)
+    if params.temperature or params.tint:
+        wb = np.array(
+            [1 + 0.25 * params.temperature, 1 - 0.18 * params.tint, 1 - 0.25 * params.temperature],
+            dtype=np.float32,
+        )
+        lin = lin * (wb / float(wb @ LUMA))
+    lum = lin @ LUMA
+    if params.output == "bw" or params.film_type == "bw_negative":
+        lin = np.repeat(lum[..., None], 3, -1)
+    elif params.saturation != 1.0:
+        lin = lum[..., None] + (lin - lum[..., None]) * params.saturation
+    v = _srgb_encode(lin)
+    if params.black != 0.0 or params.white != 1.0:
+        v = (v - params.black) / max(params.white - params.black, 1e-3)
+    v = np.clip(v, 0, 1)
+    if params.brightness:
+        v = np.power(v, float(2.0 ** (-params.brightness)))
+    if params.gamma != 1.0:
+        v = np.power(v, 1.0 / max(params.gamma, 0.05))
+    if params.contrast:
+        a = float(2.0 ** (params.contrast * 1.5))
+        va = np.power(v, a)
+        v = va / (va + np.power(1 - v, a) + 1e-12)
+    return v.astype(np.float32)
+
+
+def crop_inset(img: np.ndarray, inset_pct: float) -> np.ndarray:
+    if inset_pct <= 0:
+        return img
+    h, w = img.shape[:2]
+    dy, dx = int(h * inset_pct / 100), int(w * inset_pct / 100)
+    if h - 2 * dy < 2 or w - 2 * dx < 2:
+        return img
+    return img[dy : h - dy, dx : w - dx]
+
+
+def apply_geometry(img: np.ndarray, params: ProcessingParams) -> np.ndarray:
+    k = (params.rotate // 90) % 4
+    if k:
+        img = np.rot90(img, k=-k)  # clockwise
+    if params.flip_h:
+        img = img[:, ::-1]
+    if params.flip_v:
+        img = img[::-1]
+    return np.ascontiguousarray(img)
+
+
+def render(raw: np.ndarray, params: ProcessingParams, res: Resolved, out_dtype=np.float32) -> np.ndarray:
+    """Full pipeline on a (cropped) raw image. Processes in row chunks to bound memory."""
+    raw = crop_inset(raw, params.crop_inset)
+    h, w = raw.shape[:2]
+    out = np.empty((h, w, 3), dtype=out_dtype)
+    margin = 8 if params.sharpen > 0 else 0
+    for y0 in range(0, h, CHUNK_ROWS):
+        y1 = min(h, y0 + CHUNK_ROWS)
+        a0, a1 = max(0, y0 - margin), min(h, y1 + margin)
+        chunk = as_float_rgb(raw[a0:a1])
+        v = _tone(to_working(chunk, params, res.film_base), params, res)
+        if params.sharpen > 0:
+            v = np.clip(v + params.sharpen * (v - _blur(v, 1)), 0, 1)
+        v = v[y0 - a0 : y0 - a0 + (y1 - y0)]
+        if out_dtype == np.uint16:
+            out[y0:y1] = (v * 65535 + 0.5).astype(np.uint16)
+        elif out_dtype == np.uint8:
+            out[y0:y1] = (v * 255 + 0.5).astype(np.uint8)
+        else:
+            out[y0:y1] = v
+    return apply_geometry(out, params)
+
+
+def histogram(img: np.ndarray, bins: int = 64) -> dict:
+    """Histogram of a rendered 8-bit or float image (r, g, b, luminance)."""
+    v = img.astype(np.float32)
+    if img.dtype == np.uint8:
+        v /= 255.0
+    elif img.dtype == np.uint16:
+        v /= 65535.0
+    sub = v[:: max(1, v.shape[0] // 400), :: max(1, v.shape[1] // 400)]
+    out = {}
+    for i, k in enumerate("rgb"):
+        out[k] = np.histogram(sub[..., i], bins=bins, range=(0, 1))[0].tolist()
+    out["l"] = np.histogram(sub @ LUMA, bins=bins, range=(0, 1))[0].tolist()
+    return out

@@ -1,0 +1,93 @@
+import time
+
+import numpy as np
+import tifffile
+
+
+def wait(client, job_id, timeout=30):
+    end = time.time() + timeout
+    while time.time() < end:
+        j = client.get(f"/api/jobs/{job_id}").json()
+        if j["status"] in ("done", "error", "cancelled"):
+            return j
+        time.sleep(0.05)
+    raise TimeoutError(job_id)
+
+
+def test_full_workflow(client, tmp_path):
+    dev = client.get("/api/devices").json()["devices"][0]["id"]
+    caps = client.get("/api/capabilities", params={"device": dev}).json()
+    assert caps["film_source"] == "Transparency Unit"
+
+    job = client.post("/api/preview", json={"device": dev, "dpi": 150}).json()
+    assert wait(client, job["id"])["status"] == "done"
+    ov = client.get("/api/overview").json()
+    assert ov["available"] and ov["dpi"] == 150
+    assert client.get("/api/overview.jpg").headers["content-type"] == "image/jpeg"
+
+    rects = [{"x": 127.5, "y": 30 + 38 * i, "w": 24, "h": 36} for i in range(6)]
+    params = {"film_type": "bw_negative", "output": "bw", "rotate": 90}
+    a = client.post("/api/analyze", json={"rect": rects[1], "params": params, "strip_rects": rects}).json()
+    assert a["base_source"] == "gaps" and len(a["levels_low"]) == 3
+    r = client.post("/api/render", json={"rect": rects[1], "params": {**params, **a}}).json()
+    assert r["image"].startswith("data:image/jpeg") and r["width"] > r["height"]
+    assert len(r["histogram"]["l"]) == 64
+
+    snap = client.post("/api/snap", json={"rects": [{**rc, "y": rc["y"] + 1.2} for rc in rects]}).json()
+    assert abs(snap["rects"][2]["y"] - rects[2]["y"]) < 0.3
+
+    fp = client.post("/api/frame-preview", json={"device": dev, "frame_id": "f2", "rect": rects[1], "dpi": 600}).json()
+    assert wait(client, fp["id"])["status"] == "done"
+    r2 = client.post("/api/render", json={"rect": rects[1], "params": params, "frame_id": "f2"}).json()
+    assert r2["source"] == "frame" and r2["source_dpi"] == 600
+
+    out = tmp_path / "out"
+    frames = [
+        {"id": f"f{i}", "label": f"S1-{i + 1:02d}", "strip": 1, "index": i + 1, "rect": rects[i], "params": params}
+        for i in range(2)
+    ]
+    body = {"device": dev, "dpi": 600, "format": "tiff16", "save_raw": True, "output_dir": str(out), "roll": "test", "frames": frames}
+    job = client.post("/api/jobs", json=body).json()
+    fin = wait(client, job["id"])
+    assert fin["status"] == "done", fin
+    assert all(it["status"] == "done" for it in fin["items"])
+    tif = out / "test_1-01.tif"
+    assert tif.exists() and (out / "test_1-01_raw.tif").exists() and (out / "test_1-01.json").exists()
+    with tifffile.TiffFile(tif) as t:
+        img = t.asarray()
+        xres = t.pages[0].tags["XResolution"].value
+    assert img.dtype == np.uint16 and img.ndim == 2  # B&W stored as one channel
+    assert img.shape == (567, 850)  # 36 x 24 mm at 600 dpi, rotated 90 degrees
+    assert xres[0] / xres[1] == 600
+    assert client.get(f"/api/jobs/{job['id']}/thumb/f0").status_code == 200
+
+    jpg = client.post("/api/jobs", json={**body, "format": "jpeg", "save_raw": False, "frames": frames[:1]}).json()
+    assert wait(client, jpg["id"])["status"] == "done"
+    assert (out / "test_1-01.jpg").exists()
+
+
+def test_cancel(client, tmp_path):
+    client.app.state.backend.backends[0].delay = 0.5
+    dev = "mock:canoscan9000f"
+    frames = [
+        {"id": f"f{i}", "label": f"S1-{i}", "rect": {"x": 67.5, "y": 26, "w": 24, "h": 36}, "params": {}}
+        for i in range(5)
+    ]
+    job = client.post("/api/jobs", json={"device": dev, "dpi": 300, "output_dir": str(tmp_path), "frames": frames}).json()
+    time.sleep(0.2)
+    client.post(f"/api/jobs/{job['id']}/cancel")
+    assert wait(client, job["id"])["status"] == "cancelled"
+
+
+def test_sessions_roundtrip(client):
+    dev = "mock:canoscan9000f"
+    wait(client, client.post("/api/preview", json={"device": dev, "dpi": 75}).json()["id"])
+    data = {"version": 1, "roll": "r1", "strips": [{"id": "s1", "count": 2}]}
+    assert client.put("/api/sessions/My roll 1", json=data).json()["ok"]
+    assert [i["name"] for i in client.get("/api/sessions").json()["items"]] == ["My roll 1"]
+    client.app.state.workspace.overview = None
+    loaded = client.get("/api/sessions/My roll 1").json()
+    assert loaded["roll"] == "r1" and loaded["preview_restored"]
+    assert client.get("/api/overview").json()["dpi"] == 75
+    assert client.put("/api/layouts/bad*name", json={}).status_code == 400
+    assert client.get("/api/sessions/nope").status_code == 404
