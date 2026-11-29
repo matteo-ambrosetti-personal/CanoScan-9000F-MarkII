@@ -349,7 +349,9 @@ class SaneCliBackend:
                 t.join(2)
             if proc.returncode != 0:
                 raise ScannerError("scanimage failed: " + " | ".join(stderr_tail[-5:]))
-            img = tifffile.imread(path)
+            with tifffile.TiffFile(path) as tf:
+                img = tf.asarray()
+                dpi_x, dpi_y = _tiff_dpi(tf.pages[0], req.dpi)
         finally:
             try:
                 os.unlink(path)
@@ -362,7 +364,52 @@ class SaneCliBackend:
         if req.progress:
             req.progress(1.0)
         img, swapped = fix_byte_order(to_uint16(img))
-        return ScanResult(image=img, dpi=req.dpi, area=req.area, notes={"byte_swapped": swapped} if swapped else {})
+        notes: dict = {"byte_swapped": True} if swapped else {}
+        if abs(dpi_y - dpi_x) > 0.5:
+            # Non-square pixels: resample rows so x and y share one resolution.
+            img = _resample_rows(img, dpi_y, dpi_x)
+            notes["dpi_xy"] = [dpi_x, dpi_y]
+        # Report the area the scanner was actually asked for (clamped to its limits);
+        # the job manager then fits it to the pixels really delivered.
+        a = req.area
+        src_area = next((s.area_mm for s in caps.sources if s.name == (req.source or caps.film_source)), None)
+        if src_area:
+            x0, y0 = max(0.0, min(a.x, src_area.w)), max(0.0, min(a.y, src_area.h))
+            a = Rect(x=x0, y=y0, w=max(0.1, min(a.x + a.w, src_area.w) - x0), h=max(0.1, min(a.y + a.h, src_area.h) - y0))
+        return ScanResult(image=img, dpi=int(round(dpi_x)), area=a, notes=notes)
+
+
+def _tiff_dpi(page, requested: int) -> tuple[float, float]:
+    """Resolution from the TIFF tags written by scanimage, else the requested one."""
+
+    def tag(name: str) -> float | None:
+        t = page.tags.get(name)
+        if t is None:
+            return None
+        v = t.value
+        try:
+            val = v[0] / v[1] if isinstance(v, tuple) else float(v)
+        except (TypeError, ZeroDivisionError, IndexError):
+            return None
+        unit = page.tags.get("ResolutionUnit")
+        if unit is not None and int(unit.value) == 3:  # centimetres
+            val *= 2.54
+        return val if requested / 10 <= val <= requested * 10 else None
+
+    x = tag("XResolution") or float(requested)
+    y = tag("YResolution") or x
+    return x, y
+
+
+def _resample_rows(img: np.ndarray, dpi_from: float, dpi_to: float) -> np.ndarray:
+    h = img.shape[0]
+    new_h = max(1, int(round(h * dpi_to / dpi_from)))
+    pos = np.linspace(0, h - 1, new_h)
+    i0 = np.floor(pos).astype(int)
+    i1 = np.minimum(i0 + 1, h - 1)
+    t = (pos - i0).reshape((-1,) + (1,) * (img.ndim - 1)).astype(np.float32)
+    out = img[i0].astype(np.float32) * (1 - t) + img[i1].astype(np.float32) * t
+    return (out + 0.5).astype(img.dtype)
 
 
 def doctor() -> str:

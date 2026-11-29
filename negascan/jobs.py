@@ -16,7 +16,7 @@ from . import __version__, export
 from .models import FramePreviewRequest, PreviewRequest, Rect, ScanJobRequest
 from .processing.analysis import crop_mm, resolve
 from .processing.pipeline import downsample, render
-from .scanner import ScanCancelled, ScanRequest
+from .scanner import ScanCancelled, ScanRequest, ScanResult
 
 
 @dataclass
@@ -27,6 +27,28 @@ class Capture:
     device: str = ""
     source: Optional[str] = None
     stamp: float = field(default_factory=time.time)
+
+
+def fit_area(res: ScanResult) -> ScanResult:
+    """Make the scan's area match the pixels the scanner really delivered.
+
+    Some devices return fewer lines or columns than requested (the 9000F's film
+    unit, for one, stops short of the full platen height). Mapping that image
+    onto the requested area would stretch it, and frames marked on the preview
+    would then be scanned from the wrong place.
+    """
+    h, w = res.image.shape[:2]
+    s = res.dpi / 25.4
+    real_w, real_h = w / s, h / s
+    a = res.area
+    if abs(real_w - a.w) * s > 2 or abs(real_h - a.h) * s > 2:
+        res.notes = {
+            **res.notes,
+            "requested_mm": [round(a.w, 2), round(a.h, 2)],
+            "delivered_mm": [round(real_w, 2), round(real_h, 2)],
+        }
+        res.area = Rect(x=a.x, y=a.y, w=real_w, h=real_h)
+    return res
 
 
 class Workspace:
@@ -153,7 +175,7 @@ class JobManager:
 
     def _scan(self, job: Job, device: str, area: Rect, dpi: int, color: bool, depth: int, source: Optional[str], prog):
         with self._scanner_lock:
-            return self.backend.scan(
+            res = self.backend.scan(
                 ScanRequest(
                     device=device,
                     area=area,
@@ -165,6 +187,7 @@ class JobManager:
                     cancel=job.cancel,
                 )
             )
+        return fit_area(res)
 
     # -- job types -----------------------------------------------------
     def preview(self, req: PreviewRequest) -> Job:
@@ -175,7 +198,7 @@ class JobManager:
             self._update(job, message=f"Previewing at {req.dpi} dpi")
             res = self._scan(job, req.device, area, req.dpi, True, 16, source, lambda p: self._update(job, progress=p))
             self.ws.set_overview(Capture(res.image, res.area, res.dpi, req.device, source))
-            self._update(job, result={"area": res.area.model_dump(), "dpi": res.dpi, "shape": list(res.image.shape)})
+            self._update(job, result={"area": res.area.model_dump(), "dpi": res.dpi, "shape": list(res.image.shape), "notes": res.notes})
 
         return self._submit("preview", run)
 

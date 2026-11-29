@@ -117,9 +117,12 @@ def _scene(s: np.ndarray, t: np.ndarray, seed: int) -> np.ndarray:
 class MockBackend:
     name = "mock"
 
-    def __init__(self, holder: str = "35mm", delay: float = 1.0):
+    def __init__(self, holder: str = "35mm", delay: float = 1.0, tpu_height: float | None = None):
         self.holder = holder
         self.delay = delay
+        # Simulate a scanner that stops short of the requested height (like the
+        # 9000F's film unit): lines below this y (mm) are not delivered.
+        self.tpu_height = tpu_height
         self._layout = _layout(holder)
 
     def list_devices(self) -> list[Device]:
@@ -224,7 +227,10 @@ class MockBackend:
                 req.progress(i / steps)
             if self.delay:
                 time.sleep(self.delay / steps)
-        img = self.render(req.area, req.dpi, color=req.color)
+        area = req.area
+        if self.tpu_height is not None and area.y + area.h > self.tpu_height:
+            area = Rect(x=area.x, y=area.y, w=area.w, h=max(0.5, self.tpu_height - area.y))
+        img = self.render(area, req.dpi, color=req.color)
         out = to_uint16(img)
         if req.depth == 8:
             out = (out >> 8).astype(np.uint16) * 257

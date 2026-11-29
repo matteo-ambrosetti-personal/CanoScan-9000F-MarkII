@@ -1,4 +1,5 @@
 import time
+import pytest
 
 import numpy as np
 import tifffile
@@ -101,3 +102,34 @@ def test_diagnostics_bundle(client, tmp_path, monkeypatch):
     path = client.post("/api/diagnostics").json()["path"]
     names = zipfile.ZipFile(path).namelist()
     assert {"info.json", "doctor.txt", "overview_raw.tif"} <= set(names)
+
+
+def test_preview_fits_short_scans(tmp_path, monkeypatch):
+    """Real 9000F report: the film unit delivers fewer lines than the full
+    platen height; the preview was stretched to 297 mm, so frames marked on it
+    were scanned about 1.2x further down than intended."""
+    from fastapi.testclient import TestClient
+
+    from negascan.app import create_app
+    from negascan.models import Rect
+    from negascan.processing.analysis import crop_mm
+    from negascan.scanner import MultiBackend
+    from negascan.scanner.mock import MockBackend
+
+    monkeypatch.setenv("NEGASCAN_HOME", str(tmp_path / "home"))
+    mock = MockBackend(delay=0, tpu_height=250)
+    with TestClient(create_app(MultiBackend([mock]))) as c:
+        job = c.post("/api/preview", json={"device": "mock:canoscan9000f", "dpi": 150}).json()
+        fin = wait(c, job["id"])
+        assert fin["result"]["notes"]["delivered_mm"][1] == pytest.approx(250, abs=0.3)
+        ov = c.get("/api/overview").json()
+        assert ov["area"]["h"] == pytest.approx(250, abs=0.3)
+        # A frame marked on the preview maps to the same film as a direct scan of it.
+        ws = c.app.state.workspace
+        rect = Rect(x=127.5, y=182, w=24, h=36)
+        from_preview = crop_mm(ws.overview.image, ws.overview.area, ws.overview.dpi, rect).astype(float)
+        direct = (mock.render(rect, 150, noise=False) * 65535)
+        h = min(len(from_preview), len(direct))
+        w = min(from_preview.shape[1], direct.shape[1])
+        diff = np.abs(from_preview[:h, :w] - direct[:h, :w]).mean() / 65535
+        assert diff < 0.02, diff

@@ -70,7 +70,11 @@ async function runPreview() {
       label.textContent = `${j.message || 'Scanning'} ${Math.round(j.progress * 100)}%`;
     });
     if (fin.status === 'error') toast(`Preview failed: ${fin.error}`, true);
-    else if (fin.status === 'done') await refreshOverview();
+    else if (fin.status === 'done') {
+      await refreshOverview();
+      const d = fin.result?.notes?.delivered_mm;
+      if (d) toast(`The scanner covered ${d[0].toFixed(0)} × ${d[1].toFixed(0)} mm of the film area; the preview is placed to scale.`);
+    }
   } catch (e) {
     toast(e.message, true);
   } finally {
