@@ -48,6 +48,8 @@ curl -fsSL "$(url_of sane-backends)" -o "$SRC/sane.tar"
 tar xf "$SRC/sane.tar" -C "$SRC/sane" --strip-components=1
 (
   cd "$SRC/sane"
+  # The preload table in backend/dll.c stores backend entry points as generic
+  # function pointers; recent clang rejects that by default, so relax it.
   # Only our static libusb is visible to pkg-config; Homebrew's libraries are not
   # picked up, so the result depends on system frameworks only.
   export PKG_CONFIG_LIBDIR="$PREFIX/lib/pkgconfig"
@@ -59,6 +61,7 @@ tar xf "$SRC/sane.tar" -C "$SRC/sane" --strip-components=1
     --disable-locking --disable-nls --disable-dependency-tracking \
     BACKENDS="pixma" \
     CPPFLAGS="-I$PREFIX/include" LDFLAGS="-L$PREFIX/lib" \
+    CFLAGS="-O2 -Wno-error=incompatible-function-pointer-types -Wno-incompatible-function-pointer-types" \
     LIBS="-framework IOKit -framework CoreFoundation -framework Security -lobjc"
   grep -q '^#define HAVE_LIBUSB 1' include/sane/config.h || { echo "SANE was configured without USB support"; exit 1; }
   make -j"$JOBS" -C lib
