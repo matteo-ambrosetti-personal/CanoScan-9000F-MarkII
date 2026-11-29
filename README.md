@@ -29,7 +29,22 @@ same on macOS, Linux and Windows browsers. Everything stays on your machine.
   save just the frame layout of a holder to reuse on the next roll.
 - A built-in **scanner simulator** so you can try everything without the scanner attached.
 
-## Install (macOS)
+## Install the Mac app (Apple Silicon)
+
+Download **NegaScan-mac-arm64.dmg** from the
+[latest release](https://github.com/matteo-ambrosetti-personal/CanoScan-9000F-MarkII/releases/latest),
+open it and drag NegaScan to Applications. Everything is inside the app, including the scanner
+driver, so there is nothing else to install.
+
+The app is not signed with a paid Apple Developer account, so the first time you open it macOS
+blocks it: click Done, then in System Settings > Privacy & Security click **Open Anyway** next to
+NegaScan. After that it opens normally.
+
+The app is built by `.github/workflows/macos-app.yml` with the scripts in `packaging/macos/`
+(a SANE `scanimage` with only the pixma backend and static libusb, bundled with PyInstaller and
+shown in a native window via pywebview).
+
+## Run from source (macOS, Linux)
 
 1. Install [Homebrew](https://brew.sh) if you do not have it, then SANE (the scanner driver layer,
    which includes the `pixma` driver for the 9000F Mark II) and Python:
