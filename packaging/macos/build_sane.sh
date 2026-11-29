@@ -69,9 +69,11 @@ tar xf "$SRC/sane.tar" -C "$SRC/sane" --strip-components=1
   make -j"$JOBS" -C backend
   make -j"$JOBS" -C frontend scanimage
   cp frontend/scanimage "$OUT/bin/scanimage"
-  if [ -f backend/pixma.conf ]; then cp backend/pixma.conf "$OUT/etc/sane.d/"; fi
 )
 printf '# Backends shipped with NegaScan\npixma\n' > "$OUT/etc/sane.d/dll.conf"
+# USB only: the 9000F Mark II has no network port. Turning off pixma's network
+# (BJNP) discovery also keeps macOS from asking for Local Network access.
+printf '# pixma settings shipped with NegaScan\nnetworking=no\n' > "$OUT/etc/sane.d/pixma.conf"
 strip -x "$OUT/bin/scanimage" || true
 
 echo "== check"
