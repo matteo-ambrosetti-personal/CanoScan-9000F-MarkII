@@ -138,10 +138,28 @@ def area_from(opts: dict[str, SaneOption]) -> Rect:
     return Rect(x=0, y=0, w=w, h=h)
 
 
+def bundled_sane_dir() -> Optional[str]:
+    """SANE shipped inside the packaged app (see packaging/macos), if any."""
+    import sys
+
+    base = getattr(sys, "_MEIPASS", None)
+    if not base:
+        return None
+    for root in (os.path.join(base, "sane"), os.path.join(base, "..", "Resources", "sane")):
+        if os.path.exists(os.path.join(root, "bin", "scanimage")):
+            return os.path.abspath(root)
+    return None
+
+
 def find_scanimage() -> Optional[str]:
     env = os.environ.get("NEGASCAN_SCANIMAGE")
     if env:
         return env
+    bundled = bundled_sane_dir()
+    if bundled:
+        # Point SANE at the configuration that ships with the app.
+        os.environ.setdefault("SANE_CONFIG_DIR", os.path.join(bundled, "etc", "sane.d"))
+        return os.path.join(bundled, "bin", "scanimage")
     p = shutil.which("scanimage")
     if p:
         return p

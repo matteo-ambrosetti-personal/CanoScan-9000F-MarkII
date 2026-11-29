@@ -39,6 +39,15 @@ export const api = {
   save: (kind, name, data) => request('PUT', `/api/${kind}/${encodeURIComponent(name)}`, data),
 };
 
+// Native helpers, present only inside the NegaScan Mac app (pywebview).
+let bridgeReady = !!window.pywebview?.api;
+window.addEventListener('pywebviewready', () => { bridgeReady = true; window.dispatchEvent(new Event('negascan-desktop')); });
+export const desktop = {
+  get available() { return bridgeReady && !!window.pywebview?.api; },
+  pickFolder: (start) => window.pywebview.api.pick_folder(start || ''),
+  reveal: (path) => window.pywebview.api.reveal(path),
+};
+
 // Follow a job with server-sent events. Resolves with the final job state.
 export function watchJob(id, onUpdate) {
   return new Promise((resolve) => {

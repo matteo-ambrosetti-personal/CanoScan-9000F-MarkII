@@ -227,7 +227,7 @@ async function init() {
   on('caps', () => view.fit());
   on('busy', (b) => { $('preview').disabled = b; });
   window.addEventListener('beforeunload', (e) => {
-    if (state.strips.length) e.preventDefault();
+    if (state.strips.length && !window.pywebview) e.preventDefault();
   });
 
   await loadDevices();

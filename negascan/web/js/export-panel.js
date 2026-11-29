@@ -2,11 +2,12 @@
 
 import { state, emit, on, frameLabel, stripNumber, toast } from './state.js';
 import { frameRect } from './planner.js';
-import { api, watchJob } from './api.js';
+import { api, watchJob, desktop } from './api.js';
 
 export function initExport() {
   const root = document.getElementById('tab-export');
   let currentJob = null;
+  let lastOutput = null;
 
   function render() {
     const caps = state.caps;
@@ -31,7 +32,7 @@ export function initExport() {
         <label for="ex-q" class="${sc.format === 'jpeg' ? '' : 'hidden'}">JPEG quality</label>
         <input id="ex-q" type="number" min="50" max="100" value="${sc.jpeg_quality}" class="${sc.format === 'jpeg' ? '' : 'hidden'}">
         <label for="ex-dir">Save to</label>
-        <input id="ex-dir" type="text" value="${escapeAttr(sc.output_dir)}" spellcheck="false">
+        <div class="row" style="flex-wrap:nowrap"><input id="ex-dir" type="text" value="${escapeAttr(sc.output_dir)}" spellcheck="false" style="flex:1">${desktop.available ? '<button class="small" id="ex-pick">Choose…</button>' : ''}</div>
         <label for="ex-tpl">File names</label>
         <input id="ex-tpl" type="text" value="${escapeAttr(sc.filename_template)}" spellcheck="false" title="Fields: {roll} {strip} {frame} {n} {label} {date}">
       </div>
@@ -39,7 +40,7 @@ export function initExport() {
       <div class="mono" id="ex-estimate"></div>
       <button class="primary" id="ex-go">Scan</button>
       <div class="row hidden" id="ex-progress"><div class="bar" style="flex:1"><div></div></div><button class="small" id="ex-cancel">Cancel</button></div>
-      <div class="mono" id="ex-msg"></div>
+      <div class="row"><span class="mono" id="ex-msg" style="flex:1"></span>${desktop.available ? '<button class="small hidden" id="ex-reveal">Show in Finder</button>' : ''}</div>
       <div class="queue" id="ex-queue"></div>`;
     const $ = (id) => root.querySelector(id);
     $('#ex-depth').value = String(sc.depth);
@@ -57,6 +58,11 @@ export function initExport() {
     });
     $('#ex-q').addEventListener('change', (e) => { sc.jpeg_quality = +e.target.value; });
     $('#ex-dir').addEventListener('change', (e) => { sc.output_dir = e.target.value.trim(); });
+    $('#ex-pick')?.addEventListener('click', async () => {
+      const dir = await desktop.pickFolder(sc.output_dir);
+      if (dir) { sc.output_dir = dir; $('#ex-dir').value = dir; }
+    });
+    $('#ex-reveal')?.addEventListener('click', () => desktop.reveal(lastOutput || sc.output_dir));
     $('#ex-tpl').addEventListener('change', (e) => { sc.filename_template = e.target.value.trim() || '{roll}_{strip}-{frame:02d}'; });
     $('#ex-raw').addEventListener('change', (e) => { sc.save_raw = e.target.checked; });
     $('#ex-go').addEventListener('click', start);
@@ -118,6 +124,10 @@ export function initExport() {
       else toast(fin.message || 'Scan complete.');
       msg.textContent = fin.error || fin.message || '';
       drawQueue(queue, fin);
+      if (fin.result?.output_dir) {
+        lastOutput = fin.result.output_dir;
+        root.querySelector('#ex-reveal')?.classList.remove('hidden');
+      }
     } catch (e) {
       toast(e.message, true);
     } finally {
@@ -144,6 +154,7 @@ export function initExport() {
   on('change', estimate);
   on('caps', render);
   on('session-loaded', render);
+  window.addEventListener('negascan-desktop', render);
   render();
 }
 
