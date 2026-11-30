@@ -140,3 +140,66 @@ def resolve(
         hi = np.array(params.levels_high, np.float32)
     hi = np.maximum(hi, lo + 1e-3)
     return Resolved(base, lo, hi)
+
+
+def _runs(mask: np.ndarray, bridge: int = 0) -> list[tuple[int, int]]:
+    """(start, end) index runs of True, joining runs separated by <= ``bridge`` False values."""
+    runs: list[list[int]] = []
+    i, n = 0, len(mask)
+    while i < n:
+        if mask[i]:
+            j = i
+            while j < n and mask[j]:
+                j += 1
+            if runs and i - runs[-1][1] <= bridge:
+                runs[-1][1] = j
+            else:
+                runs.append([i, j])
+            i = j
+        else:
+            i += 1
+    return [(a, b) for a, b in runs]
+
+
+def detect_windows(img: np.ndarray, area: Rect, dpi: float, min_mm: float = 15.0) -> list[Rect]:
+    """Openings of the film holder in a preview of the whole film unit.
+
+    Holder plastic is opaque; an opening shows the lamp (best: an empty
+    holder) or film with its sprocket holes and frame gaps. Columns that are
+    mostly open form bands (one per slit); each band is split along its
+    length where plastic crosses it (the separate slots of the slide holder).
+    """
+    f = as_float_rgb(stride_sample(img, 1200))
+    s = dpi / 25.4 * f.shape[1] / img.shape[1]  # pixels per mm of the sample
+    lum = f @ np.array([0.2126, 0.7152, 0.0722], np.float32)
+    b = max(1, int(round(1.0 * s)))  # 1 mm blocks, averaged so sensor noise doesn't count
+    hh, ww = (lum.shape[0] // b) * b, (lum.shape[1] // b) * b
+    if hh == 0 or ww == 0:
+        return []
+    bl = lum[:hh, :ww].reshape(hh // b, b, ww // b, b).mean(axis=(1, 3))
+    top = float(np.percentile(bl, 99.5)) or 1.0
+    dark = max(0.0, float(np.percentile(bl, 2)))  # holder plastic (or the sensor's black level)
+    blocks = bl > max(3 * dark, dark + 0.02 * top, 0.01)  # brighter than plastic
+    mm = b / s  # block size in mm
+    col_frac = blocks.mean(axis=0)
+    bands = _runs(col_frac > 0.15, bridge=int(round(1.0 / mm)))
+    out: list[Rect] = []
+    for c0, c1 in bands:
+        if (c1 - c0) * mm < min_mm:
+            continue
+        rows = blocks[:, c0:c1].mean(axis=1) > 0.5
+        for r0, r1 in _runs(rows, bridge=int(round(2.0 / mm))):
+            if (r1 - r0) * mm < min_mm:
+                continue
+            # Tighten the columns to this run.
+            cols = blocks[r0:r1, c0:c1].mean(axis=0) > 0.5
+            cr = _runs(cols, bridge=int(round(1.0 / mm)))
+            if not cr:
+                continue
+            a0, a1 = c0 + cr[0][0], c0 + cr[-1][1]
+            out.append(Rect(
+                x=round(area.x + a0 * mm, 1), y=round(area.y + r0 * mm, 1),
+                w=round((a1 - a0) * mm, 1), h=round((r1 - r0) * mm, 1),
+            ))
+    out.sort(key=lambda r: (round(r.x / 10), r.y))
+    return out

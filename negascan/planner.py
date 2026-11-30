@@ -126,3 +126,77 @@ def snap(
         else:
             out.append(Rect(x=c - r.w / 2, y=r.y, w=r.w, h=r.h))
     return out
+
+
+def find_frames(
+    window: Rect, img: np.ndarray, area: Rect, dpi: float,
+    frame_w: float, frame_h: float, pitch_mm: float, bright_gap: bool = True,
+) -> list[list[Rect]]:
+    """Frames on the film in one holder window, one list per strip piece.
+
+    Looks along the window's long axis on its central part (away from the
+    sprocket holes): the film is what is neither holder plastic nor bare
+    lamp light; pieces of film are separated by bare light (a cut); frames
+    sit between the gaps (clear film base on negatives, dark mount or
+    unexposed film on slides). Missing gaps are filled with the format's
+    pitch, and the result is refined with :func:`snap`.
+    """
+    vertical = window.h >= window.w
+    across = window.w if vertical else window.h
+    core = 0.4 * across
+    if vertical:
+        band = Rect(x=window.cx - core / 2, y=window.y, w=core, h=window.h)
+        fw, fh = min(frame_w, window.w), frame_h
+        origin = window.y
+    else:
+        band = Rect(x=window.x, y=window.cy - core / 2, w=window.w, h=core)
+        fw, fh = frame_w, min(frame_h, window.h)
+        origin = window.x
+    length = fh if vertical else fw  # frame length along the strip
+    p = _profile(img, area, dpi, band, vertical)
+    if p.size < 8:
+        return []
+    s = p.size / (window.h if vertical else window.w)  # samples per mm
+    region = crop_mm(img, area, dpi, window)
+    bare = float(np.percentile(as_float_rgb(region) @ LUMA, 99.5)) if region.size else float(p.max())
+    plastic = max(0.01, 0.03 * bare)
+    film = (p > plastic) & (p < 0.85 * bare)
+    pieces_idx = [(a, b) for a, b in _runs(film, bridge=int(round(0.5 * s))) if (b - a) / s >= 0.8 * length]
+    out: list[list[Rect]] = []
+    for a, b in pieces_idx:
+        q = p[a:b]
+        hi, lo = float(np.percentile(q, 98)), float(np.percentile(q, 20))
+        if bright_gap:
+            is_gap = q >= lo + 0.85 * (hi - lo)
+        else:
+            is_gap = q <= hi - 0.85 * (hi - lo)
+        gaps = [(g0, g1) for g0, g1 in _runs(is_gap, bridge=int(round(0.3 * s)))
+                if 0.3 * s <= g1 - g0 <= 5 * s]
+        # Boundaries of the picture intervals, in mm from the window start.
+        bounds = [(a / s, a / s)] + [((a + g0) / s, (a + g1) / s) for g0, g1 in gaps] + [(b / s, b / s)]
+        rects: list[Rect] = []
+        for (_, prev_end), (next_start, _) in zip(bounds, bounds[1:]):
+            span = next_start - prev_end
+            if span < 0.75 * length:
+                continue  # leader, or a partial frame at the end of the film
+            n = max(1, int(round((span + (pitch_mm - length)) / pitch_mm)))
+            if n == 1 and span > 1.25 * length:
+                n = 2
+            step = span / n
+            for k in range(n):
+                c = origin + prev_end + step * (k + 0.5)
+                if vertical:
+                    rects.append(Rect(x=window.cx - fw / 2, y=c - fh / 2, w=fw, h=fh))
+                else:
+                    rects.append(Rect(x=c - fw / 2, y=window.cy - fh / 2, w=fw, h=fh))
+        if len(rects) >= 2:
+            rects = snap(rects, img, area, dpi, bright_gap=bright_gap)
+        if rects:
+            out.append([Rect(x=round(r.x, 1), y=round(r.y, 1), w=r.w, h=r.h) for r in rects])
+    return out
+
+
+def _runs(mask: np.ndarray, bridge: int = 0) -> list[tuple[int, int]]:
+    from .processing.analysis import _runs as runs
+
+    return runs(mask, bridge)

@@ -19,6 +19,8 @@ from .jobs import Capture, JobManager, Workspace
 from .models import (
     AnalyzeRequest,
     CalibrateRequest,
+    HolderSetupRequest,
+    FindFramesRequest,
     EstimateRequest,
     NoiseCheckRequest,
     FilenameRequest,
@@ -34,6 +36,7 @@ from .processing.analysis import (
     VALID_MAX,
     VALID_MIN,
     crop_mm,
+    detect_windows,
     film_base_from_gaps,
     median_color,
     plausible_base,
@@ -105,6 +108,21 @@ def suggest_film_area(img: np.ndarray, area: Rect, dpi: float, margin_mm: float 
     return Rect(x=round(x0, 1), y=round(y0, 1), w=round(x1 - x0, 1), h=round(y1 - y0, 1))
 
 
+def _inner_box(cov: Rect, rect: Rect, params: ProcessingParams) -> list[float]:
+    """Where ``rect`` sits in the rendered image of ``cov``: [x0, y0, x1, y1] as fractions,
+    after the frame's rotation and mirroring (the same steps as ``apply_geometry``)."""
+    x0, x1 = (rect.x - cov.x) / cov.w, (rect.x + rect.w - cov.x) / cov.w
+    y0, y1 = (rect.y - cov.y) / cov.h, (rect.y + rect.h - cov.y) / cov.h
+    for _ in range((params.rotate // 90) % 4):
+        # 90 degrees clockwise: (x, y) -> (1 - y, x)
+        x0, y0, x1, y1 = 1 - y1, x0, 1 - y0, x1
+    if params.flip_h:
+        x0, x1 = 1 - x1, 1 - x0
+    if params.flip_v:
+        y0, y1 = 1 - y1, 1 - y0
+    return [round(max(0.0, v), 5) if i % 2 == 0 else round(min(1.0, v), 5) for i, v in enumerate((x0, y0, x1, y1))]
+
+
 def create_app(backend) -> FastAPI:
     app = FastAPI(title="NegaScan", version=__version__)
     ws = Workspace()
@@ -167,10 +185,22 @@ def create_app(backend) -> FastAPI:
             raise HTTPException(409, "Run a full preview first")
         return suggest_film_area(ov.image, ov.area, ov.dpi).model_dump()
 
+    @app.get("/api/preview/detect-windows")
+    def detect_windows_ep():
+        """The holder's openings in the last preview (best with an empty holder)."""
+        ov = ws.overview
+        if ov is None:
+            raise HTTPException(409, "Run a preview first")
+        return {"windows": [w.model_dump() for w in detect_windows(ov.image, ov.area, ov.dpi)]}
+
     # -- calibration ------------------------------------------------------
     @app.post("/api/calibrate")
     def calibrate(req: CalibrateRequest):
         return jobs.calibrate(req).public()
+
+    @app.post("/api/holder-setup")
+    def holder_setup(req: HolderSetupRequest):
+        return jobs.holder_setup(req).public()
 
     @app.get("/api/calibration")
     def calibration_status(device: str):
@@ -246,12 +276,29 @@ def create_app(backend) -> FastAPI:
 
     @app.post("/api/render")
     def render_frame(req: RenderRequest):
-        raw, dpi, kind = _source(req.rect, req.frame_id)
-        resolved = resolve(raw, req.params)
+        inner = None
+        if req.margin_pct > 0:
+            # The frame with some of its surroundings, for fine-tuning the crop.
+            got = ws.source_region(req.rect.expand(req.margin_pct / 100), req.frame_id, must_contain=req.rect)
+            if got is None:
+                raise HTTPException(409, "Run a preview scan first")
+            raw, dpi, kind, cov = got
+            # Levels from the frame itself, not the holder or gaps around it.
+            frame_px = crop_mm(raw, cov, dpi, req.rect)
+            resolved = resolve(frame_px if frame_px.size else raw, req.params)
+            params = req.params.model_copy(update={"crop_inset": 0})
+            inner = _inner_box(cov, req.rect, params)
+        else:
+            raw, dpi, kind = _source(req.rect, req.frame_id)
+            resolved = resolve(raw, req.params)
+            params = req.params
+            cov = req.rect
         small = downsample(raw, req.max_px)
         eff_dpi = dpi * small.shape[1] / max(1, raw.shape[1])  # resolution of the downsampled image
-        img8 = render(small, req.params, resolved, out_dtype=np.uint8, dpi=eff_dpi)
+        img8 = render(small, params, resolved, out_dtype=np.uint8, dpi=eff_dpi)
         out = {
+            "covered": cov.model_dump(),
+            "inner": inner,
             "image": "data:image/jpeg;base64," + base64.b64encode(_jpeg(img8)).decode(),
             "width": int(img8.shape[1]),
             "height": int(img8.shape[0]),
@@ -289,6 +336,28 @@ def create_app(backend) -> FastAPI:
         raw, _, _ = _source(req.rect, req.frame_id)
         resolved = resolve(raw, params)
         return {**resolved.as_dict(), "base_source": base_source}
+
+    @app.post("/api/find-frames")
+    def find_frames(req: FindFramesRequest):
+        """Frames in each of the holder's windows, as strip pieces (one segment each)."""
+        ov = ws.overview
+        if ov is None:
+            raise HTTPException(409, "Run a preview first")
+        windows = req.windows or [Rect(**w) for w in store.holder_profiles().get(req.holder_id, {}).get("windows", [])]
+        if not windows:
+            raise HTTPException(400, "This holder has no windows yet: set it up on the Preview page")
+        h = next((x for x in HOLDERS if x["id"] == req.holder_id), HOLDERS[0])
+        pieces = []
+        for i, w in enumerate(windows):
+            if req.holder_id == "slides" or req.film_type == "slide" and w.h < 1.6 * h["frame_h"]:
+                # A slide slot holds one picture, centred in it.
+                fw, fh = min(h["frame_w"], w.w), min(h["frame_h"], w.h)
+                found = [[Rect(x=round(w.cx - fw / 2, 1), y=round(w.cy - fh / 2, 1), w=fw, h=fh)]]
+            else:
+                found = planner.find_frames(w, ov.image, ov.area, ov.dpi, h["frame_w"], h["frame_h"], h["pitch"],
+                                            bright_gap=req.film_type != "slide")
+            pieces += [{"window": i, "rects": [r.model_dump() for r in pc]} for pc in found]
+        return {"pieces": pieces}
 
     @app.post("/api/snap")
     def snap(req: SnapRequest, film_type: str = "color_negative"):

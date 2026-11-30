@@ -17,32 +17,32 @@ EFFECTIVE_PPI = 1700  # measured real resolution of the 9000F Mark II on film (f
 
 PRESETS: dict[str, dict] = {
     "low": {
-        "label": "Low", "preview_dpi": 75, "frame_preview_dpi": 300,
+        "label": "Low",
         "scan_dpi": 600, "passes": 1, "dpi": 600, "format": "jpeg", "depth": 8,
         "summary": "Quick look and sharing on screens.",
     },
     "medium": {
-        "label": "Medium", "preview_dpi": 150, "frame_preview_dpi": 600,
+        "label": "Medium",
         "scan_dpi": 1200, "passes": 1, "dpi": 1200, "format": "tiff16", "depth": 16,
         "summary": "Good everyday scans and small prints.",
     },
     "high": {
-        "label": "High", "preview_dpi": 150, "frame_preview_dpi": 1200,
+        "label": "High",
         "scan_dpi": 4800, "passes": 1, "dpi": 2400, "format": "tiff16", "depth": 16,
         "summary": "Scanned at 4800 dpi and averaged down to 2400: all the real detail, with much less noise.",
     },
     "extra": {
-        "label": "Extra", "preview_dpi": 150, "frame_preview_dpi": 2400,
+        "label": "Extra",
         "scan_dpi": 4800, "passes": 2, "dpi": 4800, "format": "tiff16", "depth": 16,
         "summary": "Two passes at 4800 dpi, aligned and averaged: large, clean archive files.",
     },
     "max": {
-        "label": "Max", "preview_dpi": 300, "frame_preview_dpi": 2400,
+        "label": "Max",
         "scan_dpi": 9600, "passes": 1, "dpi": 4800, "format": "tiff16", "depth": 16,
         "summary": "Scanned at the full 9600 dpi and averaged down to 4800: the cleanest 4800 dpi file. Slow.",
     },
     "ultra": {
-        "label": "Ultra", "preview_dpi": 300, "frame_preview_dpi": 4800,
+        "label": "Ultra",
         "scan_dpi": 9600, "passes": 1, "dpi": 9600, "format": "tiff16", "depth": 16,
         "summary": "Every pixel the scanner delivers: 9600 dpi, 48-bit colour. Very large files, slow scans.",
     },

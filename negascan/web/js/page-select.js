@@ -3,9 +3,11 @@
 
 import {
   state, emit, on, select, selected, seriesNumber, toast, dialog, findSeries, checkpoint, undo, redo, holder, frameNo, frameLabel,
+  holderProfile, defaultParams,
 } from './state.js';
 import {
   fillBetween, evenOut, matchSize, moveFrame, moveSeries, resizeFrame, common, ROTATE_CW, ROTATE_CCW, cx, cy,
+  newSeries, newFrame,
 } from './planner.js';
 import { api } from './api.js';
 
@@ -53,9 +55,11 @@ export function initSelectPage(view) {
             : `<button class="primary" id="sl-start">Start selecting (A)</button>`}
         </div>
         ${adding ? `<div class="hint-live">${hintText()}</div>` : ''}
+        ${holderProfile().windows?.length ? `<div class="row"><button id="sl-find" title="Find the frames on the film in each of the holder's windows, from the gaps between the pictures">Find frames in the windows</button></div>` : ''}
       </section>
       <section class="tree">
-        <div class="title">R${esc(state.roll)} · ${state.series.length} segment${state.series.length === 1 ? '' : 's'}</div>
+        <div class="title">R${esc(state.roll)} · ${state.series.length} segment${state.series.length === 1 ? '' : 's'}
+          ${state.series.length > 1 ? `<button class="link" id="sl-fold">${state.series.every((s) => s.collapsed) ? 'Expand all' : 'Collapse all'}</button>` : ''}</div>
         ${state.series.length ? '' : '<div class="empty">No frames yet. Choose how to select and press <b>Start selecting</b>.</div>'}
         <div id="sl-segments"></div>
       </section>`;
@@ -71,6 +75,12 @@ export function initSelectPage(view) {
       setTool('series');
     });
     $('#sl-done')?.addEventListener('click', () => setTool('select'));
+    $('#sl-find')?.addEventListener('click', findFrames);
+    $('#sl-fold')?.addEventListener('click', () => {
+      const fold = !state.series.every((s) => s.collapsed);
+      for (const s of state.series) s.collapsed = fold;
+      render();
+    });
     $('#sl-newseg')?.addEventListener('click', () => { state.addingTo = null; emit('tool'); toast('The next frame starts a new segment.'); });
     const selRow = root.querySelector('.frow.sel');
     if (selRow && root.dataset.scrollTo === selRow.dataset.id) selRow.scrollIntoView({ block: 'nearest' });
@@ -87,14 +97,26 @@ export function initSelectPage(view) {
   function segment(series, sel) {
     const n = seriesNumber(series);
     const el = document.createElement('div');
-    el.className = 'segment' + (sel?.series === series ? ' active' : '');
+    el.className = 'segment' + (sel?.series === series ? ' active' : '') + (series.collapsed ? ' collapsed' : '');
     el.style.setProperty('--strip-color', series.color);
     const upAll = common(series, (f) => f.up);
     const mirrorAll = common(series, (f) => !!f.mirror);
-    el.innerHTML = `
-      <div class="strip-head"><span class="dot"></span><span class="name">Segment ${n}</span>
-        <span class="muted">${series.frames.length} frame${series.frames.length === 1 ? '' : 's'}</span>
-        <button class="small danger" data-act="delete" title="Remove this segment">&times;</button></div>
+    const inc = series.frames.filter((f) => f.enabled).length;
+    const head = `
+      <div class="strip-head"><button class="fold" data-act="fold" title="${series.collapsed ? 'Show' : 'Hide'} this segment's settings and frames">${series.collapsed ? '▸' : '▾'}</button><span class="dot"></span><span class="name">Segment ${n}</span>
+        <span class="muted">${series.frames.length} frame${series.frames.length === 1 ? '' : 's'}${inc < series.frames.length ? `, ${inc} included` : ''}</span>
+        <button class="small danger" data-act="delete" title="Remove this segment">&times;</button></div>`;
+    if (series.collapsed) {
+      el.innerHTML = head;
+      el.querySelector('[data-act=fold]').addEventListener('click', () => { series.collapsed = false; render(); });
+      el.querySelector('[data-act=delete]').addEventListener('click', () => action('delete', series));
+      el.querySelector('.strip-head').addEventListener('click', (e) => {
+        if (e.target.closest('button')) return;
+        series.collapsed = false; select(series, series.frames[0]);
+      });
+      return el;
+    }
+    el.innerHTML = head + `
       <div class="opt-row">
         <label title="New and moved frames stay in line with the strip"><input type="checkbox" data-f="lock" ${series.lockAxis ? 'checked' : ''}> Keep in line</label>
         <label title="Resizing one frame resizes all frames of this segment"><input type="checkbox" data-f="sync" ${series.syncSize ? 'checked' : ''}> Same size</label>
@@ -126,7 +148,37 @@ export function initSelectPage(view) {
     }
     el.querySelector('.strip-actions').addEventListener('click', (e) => action(e.target.closest('button')?.dataset.act, series));
     el.querySelector('[data-act=delete]').addEventListener('click', () => action('delete', series));
+    el.querySelector('[data-act=fold]').addEventListener('click', () => { series.collapsed = true; render(); });
     return el;
+  }
+
+  async function findFrames() {
+    if (!state.overview.available) return toast('Run a preview first (Preview page).');
+    const n = state.series.reduce((a, s) => a + s.frames.length, 0);
+    if (n && !confirm(`Replace the ${n} marked frame${n === 1 ? '' : 's'} with the frames found in the windows?`)) return;
+    try {
+      const { pieces } = await api.post('/api/find-frames', { holder_id: state.holderId, film_type: state.filmType });
+      if (!pieces.length) return toast('No frames found in the windows. Is the film in the holder, and the preview up to date?', true);
+      checkpoint();
+      state.series = pieces.map((pc, i) => {
+        const s = newSeries({ colorIndex: i, axis: pc.rects[0].h >= pc.rects[0].w ? 'vertical' : 'horizontal' });
+        s.lockAxis = true;
+        s.syncSize = true;
+        let proto = null;
+        for (const r of pc.rects) {
+          const f = newFrame(r, proto?.params || defaultParams(), proto);
+          s.frames.push(f);
+          proto = proto || f;
+        }
+        return s;
+      });
+      state.tool = 'select';
+      emit('tool');
+      select(state.series[0], state.series[0].frames[0]);
+      emit('change');
+      const total = pieces.reduce((a, p) => a + p.rects.length, 0);
+      toast(`Found ${total} frame${total === 1 ? '' : 's'} in ${pieces.length} segment${pieces.length === 1 ? '' : 's'}. Untick the ones you don't want.`);
+    } catch (e) { toast(e.message, true); }
   }
 
   function frameRow(series, f, i, sel) {
@@ -245,8 +297,15 @@ export function initSelectPage(view) {
   });
 
   on('change', render);
-  on('selection', () => { root.dataset.scrollTo = state.sel?.frameId || ''; render(); });
+  on('page', (p) => { if (p === 'select') render(); });
+  on('selection', () => {
+    const s = selected();
+    if (s?.series.collapsed) s.series.collapsed = false; // show the frame picked on the canvas
+    root.dataset.scrollTo = state.sel?.frameId || '';
+    render();
+  });
   on('tool', render);
+  on('holder-profile', () => { if (state.page === 'select') render(); });
   on('geometry', () => {
     const s = selected();
     if (!s) return;

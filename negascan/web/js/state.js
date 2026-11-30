@@ -86,7 +86,7 @@ export function holder() {
 }
 
 export function holderProfile() {
-  return state.holderProfiles[state.holderId] || { area: null, rotation: 0 };
+  return state.holderProfiles[state.holderId] || { area: null, windows: [], rotation: 270 };
 }
 
 export function defaultParams() {

@@ -44,8 +44,6 @@ export function initExportPage() {
             <div class="muted">${e.preset === 'custom' ? 'Custom: your own values below.' : esc(presets()[e.preset]?.summary || '')}</div>
             <div class="muted scanner-line" id="ex-scanner">${scannerLine()}</div>
             <div class="form">
-              <label>Preview</label><select data-k="preview_dpi">${[75, 150, 300].map((d) => opt(d, e.preview_dpi, `${d} dpi`)).join('')}</select>
-              <label title="Resolution of Rescan on the Adjust page">Rescan</label><select data-k="frame_preview_dpi">${ds.map((d) => opt(d, e.frame_preview_dpi, `${d} dpi`)).join('')}</select>
               <label title="Resolution the scanner reads. Higher than Saved = oversampling (cleaner)">Scan at</label><select data-k="scan_dpi">${ds.map((d) => opt(d, e.scan_dpi, `${d} dpi`)).join('')}</select>
               <label title="Scans of each frame averaged together">Passes</label><select data-k="passes">${[1, 2, 3, 4].map((n) => opt(n, e.passes, `${n}`)).join('')}</select>
               <label>Saved at</label><select data-k="dpi">${ds.map((d) => opt(d, e.dpi, `${d} dpi`)).join('')}</select>

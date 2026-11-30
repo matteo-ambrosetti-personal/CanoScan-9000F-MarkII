@@ -13,22 +13,26 @@ same on macOS, Linux and Windows browsers. Everything stays on your machine.
 The app has four pages, one per step, each with its own settings: **Preview · Select · Adjust ·
 Export**.
 
-- **Preview** the film holder at low resolution, shown inverted (or raw). NegaScan remembers,
-  per holder, the **useful area** where film can be (Suggest finds it for you), so later
-  previews are cropped and quicker, and the **view rotation**, so strips can run across the
-  screen.
+- **Preview** the film holder at low resolution, shown inverted (or raw), with the strips
+  running across the screen. **Holder setup** (once per holder, with the empty holder) finds
+  the holder's **film windows**, such as the two slits of the 35mm holder, and calibrates the
+  scanner across them, so later previews show just the rows of pictures.
 - **Select frames** in one of three modes: **one at a time** (draw the first frame, click each
   next one: same size, kept in line), **first and last** (draw the first, click the last, type
   how many shots: the frames in between are placed evenly), or **free** (draw every frame).
-  Frames are organised as **Roll → Segment → Frame**, one row per frame, each with its own
-  number, orientation, width, height and position (typed or dragged).
-- **Adjust** one frame at a time on a large picture: rescan it at any resolution up to the
+  Or press **Find frames in the windows** and NegaScan places them from the gaps between the
+  pictures. Frames are organised as **Roll → Segment → Frame** (segments fold away), one row
+  per frame, each with its own number, orientation, width, height and position (typed or
+  dragged).
+- **Adjust** one frame at a time on a large picture, with 10 or 20% of the film around it so
+  the crop can be fine-tuned by dragging its edges. Rescan it at any resolution up to the
   scanner's maximum (with 1, 2 or 4 averaged passes) to judge detail and noise, then set film
   type, colour or B&W output, exposure, brightness, contrast, shadows, highlights, gamma, black
   and white points, temperature, tint, saturation, sharpening, colour noise reduction,
   smoothing and dot removal. Everything is applied to the full-resolution scan on export.
-- **Quality presets** (Low, Medium, High, Extra, Max, Ultra, up to 9600 dpi and 48-bit colour) set the preview, rescan, scan and saved
-  resolutions, the number of passes and the file format; every value is shown and editable,
+- **Quality presets** (Low, Medium, High, Extra, Max, Ultra, up to 9600 dpi and 48-bit colour)
+  set the scan and saved resolutions, the number of passes and the file format; every value is
+  shown and editable,
   with the pixel size, file size, scan time and the print size each setting supports.
 - **Export** all ticked frames, the selected frame, or **compare qualities** (the same frame at
   several presets, side by side). A table with one row per frame lets you change quality,
@@ -132,16 +136,20 @@ Each page shows only its own settings, and you can go back to any page at any ti
 
 ### 1. Preview
 
-1. **Load the film** in the 9000F Mark II holder, emulsion side down, remove the white document
-   mat from the lid, and close it.
-2. Pick the **Holder**, the **Film** type and a **Quality** preset, then press **Preview**.
-3. **Useful area** (once per holder): press **Suggest** to find the part of the holder where
-   film can be, or **Draw** it yourself. With **Only the useful area** ticked, the next previews
-   scan only that part. **Forget** goes back to the whole holder.
-4. **View**: ⟲ and ⟳ turn the preview so strips run across the screen. This only turns the
-   view; the orientation of the pictures is set per frame. Both settings are remembered for
-   the holder.
-5. **Calibration** (optional, recommended once): see [Noise and calibration](#noise-and-calibration).
+1. **Set up the holder once** (**Holder setup → Set up holder…**): put the **empty** film holder
+   in (no film), take the white cover (document mat) out of the lid and close the lid, exactly
+   as for scanning film. NegaScan scans the film unit at low resolution, finds the holder's
+   **film windows** (the two slits of the 35mm holder, the window of the 120 holder, the four
+   slide slots) and then calibrates the scanner across them at the resolutions you tick (see
+   [Noise and calibration](#noise-and-calibration)). The windows are listed with their position
+   in mm and can be corrected there, detected again from a preview, drawn, or cleared.
+2. **Load the film** in the holder, emulsion side down, with the white cover out of the lid.
+3. Pick the **Holder** and the **Film** type and press **Preview**. With **Only the film
+   windows** ticked, only the windows are scanned, and everything around them is dimmed.
+4. **View**: the preview is shown turned 270°, so the strips run across the screen with the
+   start of each strip on the left. ⟲ and ⟳ turn it differently; this is remembered for the
+   holder. New frames take the top of the screen as the top of the picture, so exports come out
+   the way the preview shows them.
 
 ### 2. Select
 
@@ -162,15 +170,22 @@ Each page shows only its own settings, and you can go back to any page at any ti
    corner to resize it.
 5. Segment tools: **Keep in line**, **Same size**, **Mirror**, **Top of all pictures**,
    **+ Frames**, **Fill between…**, **Even spacing** and **Snap to gaps** (lines frames up with
-   the clear film between them).
+   the clear film between them). ▾ folds a segment to one line; **Collapse all** folds them all.
+6. **Find frames in the windows** (once the holder is set up): NegaScan looks along each film
+   window for the film and the gaps between the pictures and places the frames, one segment per
+   piece of film (a cut strip gives two). Untick the frames you don't want; everything can still
+   be moved and resized.
 
 ### 3. Adjust
 
 One frame at a time: pick it in the list or with ◀ ▶ (← →).
 
-- **Rescan** the frame at any resolution up to the scanner's maximum, with 1, 2 or 4 passes, to
-  see real detail and noise. The rescan is used for this page only; the export scans again with
-  the export settings.
+- **Show around** (none, 10% or 20%): the film around the frame is shown shaded, and the frame's
+  box can be dragged by its edges and corners (or moved) to fine-tune the crop. The frame on
+  the Select page changes with it.
+- **Rescan** the frame (with the margin) at any resolution up to the scanner's maximum, with 1,
+  2 or 4 passes, to see real detail and noise. The rescan is used for this page only; the
+  export scans again with the export settings.
 - **Film & colour**: film type, colour or B&W, **Auto** levels from the film base, and sliders for
   exposure, brightness, contrast, shadows, highlights, gamma, black and white points,
   temperature, tint, saturation, sharpening and crop inset.
@@ -182,8 +197,9 @@ Everything here is stored with the frame and applied to the full-resolution raw 
 
 ### 4. Export
 
-- **Quality** preset and its values (preview, rescan, scan at, passes, saved at, format), with an
-  estimate of pixel size, file size, scan time and print size.
+- **Quality** preset and its values (scan at, passes, saved at, format), with an estimate of
+  pixel size, file size, memory, scan time and print size. (The preview resolution is set on
+  the Preview page, the rescan resolution on the Adjust page.)
 - **Folder**, **file names** (fields `{roll} {segment} {frame_no} {frame} {n} {label} {dpi}
   {format} {depth} {film} {color} {width} {height} {wmm} {hmm} {quality} {date} {time}`; the
   default is `{roll}_{segment}-{frame_no}`), JPEG quality, raw TIFF, settings files (`.json` in
@@ -201,14 +217,14 @@ Keyboard shortcuts: press `?` in the app.
 
 ## Quality presets
 
-| Preset | Preview | Scan | Passes | Saved | Format | 35mm file | For |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| Low | 75 dpi | 600 dpi | 1 | 600 dpi | JPEG 24-bit | 0.3 MB | screens, sharing |
-| Medium | 150 dpi | 1200 dpi | 1 | 1200 dpi | TIFF 48-bit | 12 MB | prints up to about 10 × 15 cm |
-| High | 150 dpi | 4800 dpi | 1 | 2400 dpi | TIFF 48-bit | 46 MB | all the real detail, low noise |
-| Extra | 150 dpi | 4800 dpi | 2 | 4800 dpi | TIFF 48-bit | 185 MB | large, clean archive files |
-| Max | 300 dpi | 9600 dpi | 1 | 4800 dpi | TIFF 48-bit | 185 MB | the cleanest 4800 dpi file |
-| Ultra | 300 dpi | 9600 dpi | 1 | 9600 dpi | TIFF 48-bit | 740 MB | every pixel the scanner delivers |
+| Preset | Scan | Passes | Saved | Format | 35mm file | For |
+| --- | --- | --- | --- | --- | --- | --- |
+| Low | 600 dpi | 1 | 600 dpi | JPEG 24-bit | 0.3 MB | screens, sharing |
+| Medium | 1200 dpi | 1 | 1200 dpi | TIFF 48-bit | 12 MB | prints up to about 10 × 15 cm |
+| High | 4800 dpi | 1 | 2400 dpi | TIFF 48-bit | 46 MB | all the real detail, low noise |
+| Extra | 4800 dpi | 2 | 4800 dpi | TIFF 48-bit | 185 MB | large, clean archive files |
+| Max | 9600 dpi | 1 | 4800 dpi | TIFF 48-bit | 185 MB | the cleanest 4800 dpi file |
+| Ultra | 9600 dpi | 1 | 9600 dpi | TIFF 48-bit | 740 MB | every pixel the scanner delivers |
 
 File sizes are uncompressed; the TIFFs are saved with lossless compression, so they are
 usually somewhat smaller.
@@ -249,14 +265,18 @@ Where the coloured specks in smooth areas (sky) come from, and what NegaScan doe
   so differences between sensor columns stay in the image. Canon's and
   [VueScan's](https://www.hamrick.com/vuescan/canon_9000f_mark_ii.html) software calibrate, and
   [9000F users fix streaks the same way](https://community.usa.canon.com/t5/General-Discussion/Light-Streaks-on-Dark-Photos-Scanned-with-Canoscan-9000F-MarkII/m-p/212196).
-  Fix: **Calibrate…** on the Preview page.
+  Fix: calibrate (**Holder setup** on the Preview page).
 - **Horizontal banding**: the lamp warming up or flickering. Fix: let the scanner warm up, or
   scan with 2 passes.
 
-**Calibrate…** (Preview page): take the holder out, close the lid, and NegaScan scans a thin
-strip of the bare light at each chosen resolution. It stores one gain per sensor column and
-applies it to every film scan at that resolution (or the nearest one). Calibrate again if you
-move the scanner or after a long time.
+**Calibration** is part of **Holder setup** on the Preview page. The scanner only scans with
+the film unit when a film holder is in place (without one it stops the scan), and the white
+cover in the lid blocks its light, so calibrate the way film is scanned: the **empty** holder
+in, the white cover out, the lid closed. NegaScan scans a thin strip across the holder's
+windows at each chosen resolution, stores one gain per sensor column where the light comes
+through (the holder plastic between the windows is left alone) and applies it to every film
+scan at that resolution (or the nearest one). Calibrate again if you move the scanner or after
+a long time.
 
 **Noise check** (Adjust page) measures the flattest parts of the frame and reports which kind of
 noise it has and what to change.
@@ -278,7 +298,8 @@ noise it has and what to change.
 
 - Output images: `<folder>/<roll>_<segment>-<frame_no>.tif` (pattern set in **File names**),
   optionally with a raw TIFF and a `settings/<name>.json` file with the settings used.
-- Sessions, layouts, holder profiles (`holders.json`), remembered settings (`prefs.json`) and
+- Sessions, layouts, holder profiles (`holders.json`: film windows and view), remembered
+  settings (`prefs.json`), measured scan times (`scan_rates.json`) and
   calibrations (`calibration/`): `~/NegaScan/` (change with the `NEGASCAN_HOME` environment
   variable).
 - If `scanimage` is not on your `PATH`, set `NEGASCAN_SCANIMAGE` to its full path.

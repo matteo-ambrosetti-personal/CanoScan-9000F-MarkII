@@ -6,7 +6,16 @@ Everything it needs is inside the app, including the scanner driver: no Homebrew
 2. Open NegaScan. The first time, macOS says it cannot check the app for malicious software, because it is not signed with a paid Apple Developer account. Click Done, then open System Settings > Privacy & Security, scroll down and click **Open Anyway** next to NegaScan. From then on it opens normally.
 3. Switch on the scanner and connect it by USB. If NegaScan does not find it, quit Image Capture and Canon IJ Scan Utility, which can hold on to it.
 
-## What's new in 0.6
+## What's new in 0.7
+
+- **Holder setup, once per holder**: with the empty holder in (no film) and the white cover out of the lid, NegaScan finds the holder's film windows (the two slits of the 35mm holder) and calibrates the scanner across them. This fixes calibration: the scanner stops film-unit scans without a holder, and the white cover blocks the light. Previews then scan only the windows.
+- **Find frames in the windows** (Select page): frames are placed from the gaps between the pictures, one segment per piece of film.
+- **Horizontal by default**: the preview is turned 270°, strips run across the screen, and new frames take the top of the screen as the top of the picture.
+- **Adjust**: show 10 or 20% of the film around the frame and drag its edges to fine-tune the crop.
+- Collapsible segments on the Select page; the Preview page shows only preview settings and the Export page only export settings.
+- Clear messages when no light reaches the glass or the scanner stops a scan.
+
+## What was new in 0.6
 
 - **Six quality presets**: Low, Medium, High, Extra, Max and Ultra. **Max** scans at the full 9600 dpi and averages down to 4800; **Ultra** keeps every pixel at 9600 dpi. Extra is 0.5's Ultra (4800 dpi, two passes); saved sessions and settings move over automatically.
 - **48-bit colour, clearly labelled**: TIFF files were already 16 bits per channel; the format is now called "TIFF 48-bit colour", and the app shows what the scanner offers and really delivered ("film up to 9600 dpi, 48-bit colour").

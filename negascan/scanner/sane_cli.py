@@ -348,7 +348,14 @@ class SaneCliBackend:
                         raise ScanCancelled()
                 t.join(2)
             if proc.returncode != 0:
-                raise ScannerError("scanimage failed: " + " | ".join(stderr_tail[-5:]))
+                tail = " | ".join(stderr_tail[-5:])
+                if re.search(r"cancel", tail, re.I) and not req.cancel.is_set():
+                    raise ScannerError(
+                        "The scanner stopped the film scan. It does this when the film holder is not in place: "
+                        "put the holder in (empty for calibration), take the white cover out of the lid, close the "
+                        f"lid and try again. (scanimage: {tail})"
+                    )
+                raise ScannerError("scanimage failed: " + tail)
             with tifffile.TiffFile(path) as tf:
                 img = tf.asarray()
                 dpi_x, dpi_y = _tiff_dpi(tf.pages[0], req.dpi)

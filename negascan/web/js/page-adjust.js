@@ -3,7 +3,7 @@
 // setting. All of it is applied to the full-resolution scan on export.
 
 import { state, emit, on, selected, select, frameLabel, allFrames, DEFAULT_PARAMS, toast, checkpoint, maxDpi } from './state.js';
-import { effectiveParams, ROTATE_CW, ROTATE_CCW, cx, cy } from './planner.js';
+import { effectiveParams, resizeFrame, ROTATE_CW, ROTATE_CCW, cx, cy } from './planner.js';
 import { api, watchJob } from './api.js';
 import { scanFrames } from './page-export.js';
 import { noteCapture } from './quality.js';
@@ -40,6 +40,7 @@ export function initAdjustPage() {
   let noiseResult = null;
 
   function cur() { return selected(); }
+  function margin() { return +(state.export.adjust_margin ?? 10); }
 
   function build() {
     const s = cur();
@@ -64,6 +65,8 @@ export function initAdjustPage() {
         <div class="spacer"></div>
         <div class="seg"><button id="ad-after" class="${showRaw ? '' : 'on'}">Positive</button><button id="ad-before" class="${showRaw ? 'on' : ''}" title="The scanned negative, before inversion">Negative</button></div>
         <div class="seg"><button id="ad-fit" class="${actual ? '' : 'on'}">Fit</button><button id="ad-100" class="${actual ? 'on' : ''}">100%</button></div>
+        <span class="muted">Show around</span>
+        <select id="ad-margin" title="Also show the film around the frame, to fine-tune the crop by dragging its edges">${[0, 10, 20].map((m) => `<option value="${m}" ${m === margin() ? 'selected' : ''}>${m ? `${m}%` : 'none'}</option>`).join('')}</select>
         <span class="muted">Rescan at</span>
         <select id="ad-fp-dpi" title="Rescan just this frame to see how it looks at this resolution">${dpis.map((d) => `<option value="${d}" ${d === fpd ? 'selected' : ''}>${d} dpi</option>`).join('')}</select>
         <select id="ad-fp-passes" title="Scans averaged together (less noise)"><option value="1">1 pass</option><option value="2">2 passes</option><option value="4">4 passes</option></select>
@@ -174,6 +177,8 @@ export function initAdjustPage() {
     $('#ad-fit').addEventListener('click', () => { actual = false; build(); });
     $('#ad-100').addEventListener('click', () => { actual = true; build(); });
     $('#ad-fp').addEventListener('click', () => rescan(+$('#ad-fp-dpi').value, +$('#ad-fp-passes').value));
+    $('#ad-fp-dpi').addEventListener('change', (e) => { state.export.frame_preview_dpi = +e.target.value; });
+    $('#ad-margin').addEventListener('change', (e) => { state.export.adjust_margin = +e.target.value; schedule(0); });
     $('#ad-export').addEventListener('click', () => scanFrames([{ series, frame, index: series.frames.indexOf(frame) }], $('#ad-export')));
     $('#ad-enabled').addEventListener('change', (e) => { checkpoint(); frame.enabled = e.target.checked; emit('change'); });
     $('#ad-rotl').addEventListener('click', () => { checkpoint(); frame.up = ROTATE_CCW[frame.up || 'top']; changed(); emit('change'); build(); });
@@ -266,7 +271,9 @@ export function initAdjustPage() {
     const btn = root.querySelector('#ad-fp');
     btn.disabled = true;
     try {
-      const job = await api.framePreview({ device: state.device, frame_id: s.frame.id, rect: s.frame.rect, dpi, passes, color: s.frame.params.film_type !== 'bw_negative' });
+      // Rescan the frame with the margin shown around it, so the crop can be tuned at full detail.
+      const rect = expand(s.frame.rect, margin() / 100);
+      const job = await api.framePreview({ device: state.device, frame_id: s.frame.id, rect, dpi, passes, color: s.frame.params.film_type !== 'bw_negative' });
       const fin = await watchJob(job.id, (j) => { btn.textContent = `Scanning ${Math.round(j.progress * 100)}%`; });
       if (fin.status === 'error') toast(fin.error, true);
       noiseResult = null;
@@ -295,9 +302,10 @@ export function initAdjustPage() {
       : ep;
     const px = Math.min(2400, Math.round(Math.max(box.clientWidth, box.clientHeight) * (window.devicePixelRatio || 1)));
     try {
-      const res = await api.render({ rect: s.frame.rect, params, frame_id: s.frame.id, max_px: actual ? 8000 : px });
+      const m = margin();
+      const res = await api.render({ rect: s.frame.rect, params, frame_id: s.frame.id, max_px: actual ? 8000 : px, margin_pct: m });
       if (id !== reqSeq) return;
-      box.innerHTML = `<img alt="frame" src="${res.image}">`;
+      showPicture(box, res, s, params);
       const bits = res.source_bits;
       const bw = s.frame.params.film_type === 'bw_negative';
       const depth = bits ? ` · ${bw ? `${bits}-bit grey` : `${bits * 3}-bit colour`}` : '';
@@ -309,6 +317,70 @@ export function initAdjustPage() {
     } finally {
       if (id === reqSeq) box.classList.remove('loading');
     }
+  }
+
+  // The picture, and with a margin the frame's crop box over it: the film
+  // around the frame is shaded, and the box's edges and corners can be dragged.
+  function showPicture(box, res, s, params) {
+    if (!res.inner) { box.innerHTML = `<img alt="frame" src="${res.image}">`; return; }
+    box.innerHTML = `<div class="crop-wrap"><img alt="frame" src="${res.image}" draggable="false"><div class="crop-box">${
+      ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw'].map((h) => `<i class="h ${h}" data-h="${h}"></i>`).join('')}</div></div>`;
+    const wrap = box.querySelector('.crop-wrap');
+    const cb = box.querySelector('.crop-box');
+    const size = () => {
+      if (actual) { wrap.style.width = `${res.width}px`; wrap.style.height = `${res.height}px`; return; }
+      const cs = getComputedStyle(box);
+      const bw = box.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+      const bh = box.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom);
+      const k = Math.min(bw / res.width, bh / res.height);
+      wrap.style.width = `${Math.floor(res.width * k)}px`;
+      wrap.style.height = `${Math.floor(res.height * k)}px`;
+    };
+    size();
+    let b = [...res.inner];
+    const place = () => {
+      cb.style.left = `${b[0] * 100}%`; cb.style.top = `${b[1] * 100}%`;
+      cb.style.width = `${(b[2] - b[0]) * 100}%`; cb.style.height = `${(b[3] - b[1]) * 100}%`;
+    };
+    place();
+    let drag = null;
+    cb.addEventListener('pointerdown', (e) => {
+      const h = e.target.dataset.h || 'move';
+      drag = { h, x: e.clientX, y: e.clientY, b0: [...b], w: wrap.clientWidth, hgt: wrap.clientHeight };
+      cb.setPointerCapture(e.pointerId);
+      e.preventDefault();
+    });
+    cb.addEventListener('pointermove', (e) => {
+      if (!drag) return;
+      const dx = (e.clientX - drag.x) / drag.w;
+      const dy = (e.clientY - drag.y) / drag.hgt;
+      const n = [...drag.b0];
+      const min = 0.05;
+      if (drag.h === 'move') {
+        const ww = n[2] - n[0], hh = n[3] - n[1];
+        n[0] = Math.min(1 - ww, Math.max(0, n[0] + dx)); n[2] = n[0] + ww;
+        n[1] = Math.min(1 - hh, Math.max(0, n[1] + dy)); n[3] = n[1] + hh;
+      } else {
+        if (drag.h.includes('w')) n[0] = Math.min(n[2] - min, Math.max(0, n[0] + dx));
+        if (drag.h.includes('e')) n[2] = Math.max(n[0] + min, Math.min(1, n[2] + dx));
+        if (drag.h.includes('n')) n[1] = Math.min(n[3] - min, Math.max(0, n[1] + dy));
+        if (drag.h.includes('s')) n[3] = Math.max(n[1] + min, Math.min(1, n[3] + dy));
+      }
+      b = n;
+      place();
+    });
+    const end = () => {
+      if (!drag) return;
+      const moved = b.some((v, i) => Math.abs(v - drag.b0[i]) > 1e-4);
+      drag = null;
+      if (!moved) return;
+      checkpoint();
+      resizeFrame(s.series, s.frame, boxToMM(b, res.covered, params));
+      emit('change');
+      emit('frame-edited');
+    };
+    cb.addEventListener('pointerup', end);
+    cb.addEventListener('pointercancel', end);
   }
 
   window.addEventListener('keydown', (e) => {
@@ -325,6 +397,25 @@ export function initAdjustPage() {
   on('frame-edited', () => { if (state.page === 'adjust') schedule(); });
   on('overview', () => { if (state.page === 'adjust') build(); });
   return { build };
+}
+
+function expand(r, f) {
+  return { x: r.x - r.w * f, y: r.y - r.h * f, w: r.w * (1 + 2 * f), h: r.h * (1 + 2 * f) };
+}
+
+// A box in the rendered picture (fractions, after the frame's rotation and
+// mirroring) back to scanner millimetres: the inverse of the server's _inner_box.
+export function boxToMM(b, cov, params) {
+  const back = ([x, y]) => {
+    if (params.flip_v) y = 1 - y;
+    if (params.flip_h) x = 1 - x;
+    for (let k = 0; k < ((params.rotate || 0) / 90) % 4; k++) [x, y] = [y, 1 - x]; // undo 90 degrees clockwise
+    return [x, y];
+  };
+  const [ax, ay] = back([b[0], b[1]]);
+  const [bx, by] = back([b[2], b[3]]);
+  const x0 = Math.min(ax, bx), x1 = Math.max(ax, bx), y0 = Math.min(ay, by), y1 = Math.max(ay, by);
+  return { x: cov.x + x0 * cov.w, y: cov.y + y0 * cov.h, w: (x1 - x0) * cov.w, h: (y1 - y0) * cov.h };
 }
 
 export function drawHisto(c, h) {

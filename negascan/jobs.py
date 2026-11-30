@@ -13,7 +13,7 @@ from typing import Any, Callable, Optional
 import numpy as np
 
 from . import __version__, calibration, export
-from .models import CalibrateRequest, FramePreviewRequest, PreviewRequest, Rect, ScanJobRequest
+from .models import CalibrateRequest, FramePreviewRequest, HolderSetupRequest, PreviewRequest, Rect, ScanJobRequest
 from .processing.analysis import crop_mm, resolve
 from .processing.pipeline import downsample, render
 from .processing.resample import resample
@@ -90,20 +90,39 @@ class Workspace:
             self.frames.clear()
 
     def source_for(self, rect: Rect, frame_id: Optional[str] = None) -> Optional[tuple[np.ndarray, int, str]]:
-        """Best available raw pixels for ``rect``: a matching frame preview, else the overview crop."""
+        """Best available raw pixels for ``rect``: a frame preview that covers it, else the overview crop."""
+        got = self.source_region(rect, frame_id)
+        return None if got is None else got[:3]
+
+    def source_region(self, rect: Rect, frame_id: Optional[str] = None, must_contain: Optional[Rect] = None):
+        """(pixels, dpi, kind, covered rect) for ``rect``, clipped to what was scanned.
+
+        A frame preview is used when it covers ``must_contain`` (default: all
+        of ``rect``); a rescan with a margin then serves the frame itself and
+        as much of the margin as it holds.
+        """
+        must = must_contain or rect
         with self.lock:
-            if frame_id and frame_id in self.frames:
-                fc = self.frames[frame_id]
+            fc = self.frames.get(frame_id) if frame_id else None
+            if fc is not None and fc.area.contains(must):
                 a = fc.area
                 if abs(a.x - rect.x) < 0.05 and abs(a.y - rect.y) < 0.05 and abs(a.w - rect.w) < 0.05 and abs(a.h - rect.h) < 0.05:
-                    return fc.image, fc.dpi, "frame"
+                    return fc.image, fc.dpi, "frame", a
+                cov = rect.intersect(a)
+                if cov is not None:
+                    region = crop_mm(fc.image, a, fc.dpi, cov)
+                    if region.shape[0] >= 2 and region.shape[1] >= 2:
+                        return region, fc.dpi, "frame", cov
             if self.overview is None:
                 return None
             ov = self.overview
-            region = crop_mm(ov.image, ov.area, ov.dpi, rect)
+            cov = rect.intersect(ov.area)
+            if cov is None:
+                return None
+            region = crop_mm(ov.image, ov.area, ov.dpi, cov)
             if region.shape[0] < 2 or region.shape[1] < 2:
                 return None
-            return region, ov.dpi, "overview"
+            return region, ov.dpi, "overview", cov
 
 
 @dataclass
@@ -299,35 +318,90 @@ class JobManager:
         return self._submit("frame_preview", run)
 
     def calibrate(self, req: CalibrateRequest) -> Job:
-        """Scan the bare, lit film unit at each resolution and store the column gains."""
+        """Scan a strip of the lit film unit at each resolution and store the column gains."""
+        def run(job: Job):
+            self._calibrate(job, req, 0.0, 1.0)
+
+        return self._submit("calibrate", run)
+
+    @staticmethod
+    def calibration_strip(req: CalibrateRequest, dpi: int) -> Rect:
+        """Where to scan: across all the holder's windows, half way down the first one."""
+        h = req.h or (8.0 if dpi <= 2400 else 4.0 if dpi <= 4800 else 2.0)
+        if req.windows:
+            x0 = min(w.x for w in req.windows)
+            x1 = max(w.x + w.w for w in req.windows)
+            first = min(req.windows, key=lambda w: w.y)
+            y = first.y + first.h / 2 - h / 2
+            return Rect(x=x0, y=y, w=x1 - x0, h=h)
+        return Rect(x=req.x, y=req.y, w=req.w, h=h)
+
+    def _calibrate(self, job: Job, req: CalibrateRequest, p0: float, p1: float) -> list[dict]:
         dpis = sorted(set(int(d) for d in req.dpis if d > 0))
+        caps = self.backend.capabilities(req.device)
+        source = req.source or caps.film_source
+        done = []
+        for i, dpi in enumerate(dpis):
+            self._update(job, message=f"Calibrating at {dpi} dpi ({i + 1}/{len(dpis)})",
+                         progress=p0 + (p1 - p0) * i / len(dpis))
+
+            def prog(x, i=i):
+                self._update(job, progress=p0 + (p1 - p0) * (i + x) / len(dpis))
+
+            area = self.calibration_strip(req, dpi)
+            res = self._scan(job, req.device, area, dpi, True, 16, source, prog, purpose="calibration")
+            gains, info = calibration.build_gains(res.image)
+            if info["lit_fraction"] < 0.05 or info["level"] < 0.05:
+                raise RuntimeError(
+                    "No light reaches the glass. Take the white cover (document mat) out of the lid, put the "
+                    "empty film holder in, close the lid and try again."
+                )
+            if info["level"] < 0.2 or info["lit_fraction"] < 0.2:
+                raise RuntimeError(
+                    "Too little of the film unit is lit for calibration. Put the empty film holder in (no film "
+                    "in its windows), take the white cover out of the lid, close the lid and try again."
+                )
+            if info["clipped_fraction"] > 0.01:
+                raise RuntimeError("The lit film unit is too bright for the sensor at this setting (clipped), "
+                                   "so it cannot be used for calibration.")
+            calibration.save(req.device, res.dpi, res.area.x, gains, info)
+            done.append({"dpi": res.dpi, **info})
+        self._update(job, result={**job.result, "calibrated": done})
+        return done
+
+    def holder_setup(self, req: HolderSetupRequest) -> Job:
+        """Empty holder in place: find its windows, save them, then calibrate across them."""
+        from . import store
+        from .processing.analysis import detect_windows
 
         def run(job: Job):
             caps = self.backend.capabilities(req.device)
             source = req.source or caps.film_source
-            done = []
-            for i, dpi in enumerate(dpis):
-                self._update(job, message=f"Calibrating at {dpi} dpi ({i + 1}/{len(dpis)})", progress=i / len(dpis))
-                area = Rect(x=req.x, y=req.y, w=req.w, h=req.h)
-
-                def prog(x, i=i):
-                    self._update(job, progress=(i + x) / len(dpis))
-
-                res = self._scan(job, req.device, area, dpi, True, 16, source, prog, purpose="calibration")
-                gains, info = calibration.build_gains(res.image)
-                if info["level"] < 0.2 or info["blocked_fraction"] > 0.05:
+            profile = store.holder_profiles().get(req.holder_id, {})
+            windows = [Rect(**w) for w in profile.get("windows") or []]
+            share = 0.25 if req.calibrate_dpis else 1.0
+            if req.find_windows:
+                self._update(job, message="Looking for the holder's windows")
+                area = next((s.area_mm for s in caps.sources if s.name == source), caps.sources[0].area_mm)
+                res = self._scan(job, req.device, area, 75, True, 16, source,
+                                 lambda p: self._update(job, progress=share * p), purpose="holder_setup", calibrate=False)
+                found = detect_windows(res.image, res.area, res.dpi)
+                if not found:
                     raise RuntimeError(
-                        "The film unit does not look evenly lit: take the film holder out, make sure nothing "
-                        "lies on the glass, close the lid and try again."
+                        "No holder windows found. Put the empty film holder in, take the white cover out of the "
+                        "lid and close the lid."
                     )
-                if info["clipped_fraction"] > 0.01:
-                    raise RuntimeError("The bare film unit is too bright for the sensor at this setting (clipped), "
-                                       "so it cannot be used for calibration.")
-                calibration.save(req.device, res.dpi, res.area.x, gains, info)
-                done.append({"dpi": res.dpi, **info})
-            self._update(job, result={"calibrated": done})
+                windows = found
+                store.save_holder_profile(req.holder_id, {"windows": [w.model_dump() for w in windows]})
+                self._update(job, result={**job.result, "windows": [w.model_dump() for w in windows]})
+            if req.calibrate_dpis:
+                if not windows:
+                    raise RuntimeError("Set the holder's windows first (Find the film windows).")
+                self._calibrate(job, CalibrateRequest(device=req.device, source=source, dpis=req.calibrate_dpis,
+                                                      windows=windows), share, 1.0)
+            self._update(job, message="Holder set up. Put your film in the holder and press Preview.")
 
-        return self._submit("calibrate", run)
+        return self._submit("holder_setup", run)
 
     def scan(self, req: ScanJobRequest) -> Job:
         items = [{"frame_id": f.id, "label": f.label, "status": "queued", "files": [], "error": None} for f in req.frames]

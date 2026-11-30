@@ -74,9 +74,14 @@ def test_calibration_removes_column_pattern(tmp_path, monkeypatch):
     monkeypatch.setenv("NEGASCAN_HOME", str(tmp_path))
     m = MockBackend(delay=0, column_pattern=0.03)
     dev = "mock:x"
-    bare = m.scan(ScanRequest(device=dev, area=Rect(x=50, y=20, w=120, h=8), dpi=600, purpose="calibration"))
+    # The empty holder is in place: the strip crosses both slits and the plastic around them.
+    bare = m.scan(ScanRequest(device=dev, area=Rect(x=50, y=120, w=120, h=8), dpi=600, purpose="calibration"))
     gains, info = calibration.build_gains(bare.image)
-    assert info["blocked_fraction"] == 0 and gains.min() >= 0.8 and gains.max() <= 1.25
+    assert 0.6 < info["lit_fraction"] < 0.9 and info["level"] > 0.5
+    assert gains.min() >= 0.8 and gains.max() <= 1.25
+    s = 600 / 25.4
+    plastic = gains[int((110 - 50) * s) : int((112 - 50) * s)]  # between the slits
+    assert np.all(plastic == 1.0)
     calibration.save(dev, 600, 50, gains, info)
     assert calibration.status(dev)[0]["dpi"] == 600
     area = Rect(x=67.5, y=64, w=24, h=36)

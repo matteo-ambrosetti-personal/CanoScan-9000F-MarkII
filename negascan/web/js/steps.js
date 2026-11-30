@@ -4,7 +4,7 @@
 import { state, on, emit } from './state.js';
 
 const STEPS = [
-  ['preview', 'Preview', 'Load the film holder, pick holder, film and quality, then press Preview. Set the useful area once per holder.'],
+  ['preview', 'Preview', 'Load the film holder, pick holder and film, then press Preview. Set up each holder once (its film windows and the calibration).'],
   ['select', 'Select', 'Choose how to select, press Start selecting, and mark the frames. Each frame gets its own row: Roll → Segment → Frame.'],
   ['adjust', 'Adjust', 'One frame at a time: Auto, tone, colour and noise. Rescan at a higher resolution to judge detail and noise.'],
   ['export', 'Export', 'Quality, resolution, format and names for the roll, with per-frame changes in the table. Export all, one, or compare qualities.'],

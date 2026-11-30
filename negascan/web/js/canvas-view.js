@@ -9,8 +9,10 @@ import {
 } from './state.js';
 import {
   hitFrame, newSeries, newFrame, nextFrameRect, moveFrame, moveSeries, resizeFrame, cx, cy,
+  setViewRotation,
 } from './planner.js';
 import { api } from './api.js';
+import { windowsBox } from './page-preview.js';
 
 const HANDLE = 8; // px
 
@@ -90,6 +92,7 @@ export class CanvasView {
 
   setRotation(deg) {
     this.rotation = ((deg % 360) + 360) % 360;
+    setViewRotation(this.rotation);
     this.fit();
   }
 
@@ -105,7 +108,8 @@ export class CanvasView {
   }
 
   viewArea() {
-    return state.overview.available ? state.overview.area : (holderProfile().area || filmArea());
+    const p = holderProfile();
+    return state.overview.available ? state.overview.area : (windowsBox(p.windows) || p.area || filmArea());
   }
 
   fit() {
@@ -365,7 +369,7 @@ export class CanvasView {
     ctx.strokeStyle = '#3d424a';
     ctx.lineWidth = 1;
     ctx.strokeRect(ax + 0.5, ay + 0.5, aw, ah);
-    if (state.page === 'preview') this.paintUsefulArea(ctx);
+    this.paintWindows(ctx);
     const sel = selected();
     if (state.page !== 'preview') for (const series of state.series) this.paintSeries(ctx, series, sel);
     if (state.tool === 'series') this.paintPlacement(ctx);
@@ -380,25 +384,30 @@ export class CanvasView {
     }
   }
 
-  // The holder's remembered useful area (Preview page).
-  paintUsefulArea(ctx) {
-    const a = holderProfile().area;
-    if (!a) return;
-    const [x, y, w, h] = this.rectToScreen(a);
+  // The holder's film windows: everything else is dimmed (strongly on the
+  // Preview page, lightly elsewhere) so only the rows of pictures stand out.
+  paintWindows(ctx) {
+    const p = holderProfile();
+    const wins = p.windows?.length ? p.windows : (state.page === 'preview' && p.area ? [p.area] : []);
+    if (!wins.length) return;
     const [vx, vy, vw, vh] = this.rectToScreen(this.viewArea());
-    ctx.fillStyle = 'rgba(0,0,0,0.45)';
+    ctx.fillStyle = state.page === 'preview' ? 'rgba(0,0,0,0.55)' : 'rgba(0,0,0,0.35)';
     ctx.beginPath();
     ctx.rect(vx, vy, vw, vh);
-    ctx.rect(x, y, w, h);
+    for (const w of wins) ctx.rect(...this.rectToScreen(w));
     ctx.fill('evenodd');
+    if (state.page !== 'preview') return;
     ctx.strokeStyle = '#57b67a';
     ctx.setLineDash([6, 4]);
     ctx.lineWidth = 1.5;
-    ctx.strokeRect(x, y, w, h);
-    ctx.setLineDash([]);
     ctx.fillStyle = '#57b67a';
     ctx.font = 'bold 12px sans-serif';
-    ctx.fillText('useful area', x + 6, y + 16);
+    wins.forEach((w, i) => {
+      const [x, y, ww, hh] = this.rectToScreen(w);
+      ctx.strokeRect(x, y, ww, hh);
+      ctx.fillText(p.windows?.length ? `window ${i + 1}` : 'useful area', Math.min(x, x + ww) + 6, Math.min(y, y + hh) + 16);
+    });
+    ctx.setLineDash([]);
   }
 
   paintPlacement(ctx) {

@@ -3,7 +3,8 @@
 
 import { state, maxDpi, emit, toast } from './state.js';
 
-export const PRESET_KEYS = ['preview_dpi', 'frame_preview_dpi', 'scan_dpi', 'passes', 'dpi', 'format', 'depth'];
+// Presets set the export only; the preview and rescan resolutions are set on their own pages.
+export const PRESET_KEYS = ['scan_dpi', 'passes', 'dpi', 'format', 'depth'];
 // Colour bit depth is counted over the three channels: 16 bits per channel = 48-bit colour.
 export const FORMAT_NAMES = { tiff16: 'TIFF 48-bit colour', tiff8: 'TIFF 24-bit colour', jpeg: 'JPEG 24-bit', png: 'PNG 24-bit' };
 const FORMAT_NAMES_BW = { tiff16: 'TIFF 16-bit grey', tiff8: 'TIFF 8-bit grey', jpeg: 'JPEG 8-bit grey', png: 'PNG 8-bit grey' };
@@ -58,7 +59,8 @@ export function noteCapture(bits) {
 // Presets above what the scanner offers can't be used: fall back to the best one that fits.
 export function fitToScanner() {
   const e = state.export;
-  if (e.scan_dpi <= maxDpi() && e.dpi <= maxDpi() && e.frame_preview_dpi <= maxDpi()) return false;
+  if (e.frame_preview_dpi > maxDpi()) e.frame_preview_dpi = maxDpi();
+  if (e.scan_dpi <= maxDpi() && e.dpi <= maxDpi()) return false;
   const best = [...presetOrder()].reverse().find((k) => presetAvailable(k)) || 'high';
   const was = presetLabel(e.preset);
   applyPreset(best);

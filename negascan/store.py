@@ -99,7 +99,7 @@ def holders_file() -> Path:
 PREF_KEYS = {
     "preset", "preview_dpi", "frame_preview_dpi", "scan_dpi", "passes", "dpi", "format", "depth",
     "output_dir", "filename_template", "jpeg_quality", "save_raw", "save_sidecar", "use_calibration",
-    "holder_id", "film_type", "presets_version",
+    "holder_id", "film_type", "presets_version", "adjust_margin",
 }
 
 
@@ -147,27 +147,45 @@ def record_scan_rate(dpi: int, seconds_per_mm2: float) -> dict:
     return rates
 
 
+DEFAULT_ROTATION = 270  # strips run across the screen, the start of the strip on the left
+
+
+def _profile_out(p: dict) -> dict:
+    """A holder profile with defaults: windows, and the horizontal view unless the user turned it."""
+    out = {"area": p.get("area"), "windows": p.get("windows") or [], "rotation_set": bool(p.get("rotation_set"))}
+    out["rotation"] = int(p.get("rotation", DEFAULT_ROTATION)) % 360 if out["rotation_set"] else DEFAULT_ROTATION
+    return out
+
+
 def holder_profiles() -> dict:
     p = holders_file()
     if not p.exists():
         return {}
     try:
-        return json.loads(p.read_text())
+        data = json.loads(p.read_text())
     except (OSError, ValueError):
         return {}
+    return {k: _profile_out(v) for k, v in data.items() if isinstance(v, dict)}
 
 
 def save_holder_profile(holder_id: str, data: dict) -> dict:
+    """Update a holder's profile. Only the fields given change."""
     if not NAME_RE.match(holder_id):
         raise ValueError("bad holder id")
     profiles = holder_profiles()
-    cur = profiles.get(holder_id, {})
+    cur = profiles.get(holder_id) or _profile_out({})
     area = data.get("area", cur.get("area"))
     if area is not None:
         area = Rect(**area).model_dump()
-    rotation = int(data.get("rotation", cur.get("rotation", 0))) % 360
-    if rotation not in (0, 90, 180, 270):
-        raise ValueError("rotation must be 0, 90, 180 or 270")
-    profiles[holder_id] = {"area": area, "rotation": rotation}
+    windows = data.get("windows", cur.get("windows")) or []
+    windows = [Rect(**w).model_dump() for w in windows]
+    if "rotation" in data:
+        rotation = int(data["rotation"]) % 360
+        if rotation not in (0, 90, 180, 270):
+            raise ValueError("rotation must be 0, 90, 180 or 270")
+        rotation_set = True
+    else:
+        rotation, rotation_set = cur["rotation"], cur["rotation_set"]
+    profiles[holder_id] = {"area": area, "windows": windows, "rotation": rotation, "rotation_set": rotation_set}
     holders_file().write_text(json.dumps(profiles, indent=1))
     return profiles[holder_id]

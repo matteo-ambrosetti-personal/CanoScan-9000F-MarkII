@@ -1,18 +1,28 @@
-// Preview page: holder, film, quality, preview resolution, the holder's
-// useful area, view orientation and scanner calibration.
+// Preview page: holder, film, preview resolution, the view orientation and
+// the holder setup (its film windows, found once with the empty holder, and
+// the scanner calibration made at the same time).
 
-import { state, emit, on, toast, holder, holderProfile, dialog, filmArea, maxDpi } from './state.js';
+import { state, emit, on, toast, holder, holderProfile, dialog, maxDpi } from './state.js';
 import { api, watchJob } from './api.js';
-import { presets, presetOrder, presetLabel, applyPreset, matchPreset, presetButtons, scannerLine, noteCapture } from './quality.js';
+import { presets, presetOrder, noteCapture } from './quality.js';
+
+export function windowsBox(windows, pad = 2) {
+  if (!windows?.length) return null;
+  const x0 = Math.min(...windows.map((w) => w.x)) - pad;
+  const y0 = Math.min(...windows.map((w) => w.y)) - pad;
+  const x1 = Math.max(...windows.map((w) => w.x + w.w)) + pad;
+  const y1 = Math.max(...windows.map((w) => w.y + w.h)) + pad;
+  return { x: Math.max(0, x0), y: Math.max(0, y0), w: x1 - Math.max(0, x0), h: y1 - Math.max(0, y0) };
+}
 
 export function initPreviewPage(view) {
   const root = document.getElementById('side-preview');
   let calStatus = [];
-  let calJob = null;
 
   function render() {
     const prof = holderProfile();
-    const a = prof.area;
+    const wins = prof.windows || [];
+    const crop = wins.length ? windowsBox(wins) : prof.area;
     const e = state.export;
     const dpis = [75, 150, 300, 600].filter((d) => !state.caps?.resolutions || state.caps.resolutions.includes(d) || d === 75 || d === 150);
     root.innerHTML = `
@@ -30,46 +40,47 @@ export function initPreviewPage(view) {
         </div>
       </section>
       <section>
-        <div class="title">Quality <span class="muted">${presetLabel(e.preset)}</span></div>
-        ${presetButtons('pv-preset', e.preset)}
-        <div class="muted">${e.preset === 'custom' ? 'Custom settings (see the Export page).' : presets()[e.preset]?.summary || ''}</div>
-        <div class="muted scanner-line" id="pv-scanner">${scannerLine()}</div>
-      </section>
-      <section>
         <div class="title">Preview</div>
         <div class="form">
           <label for="pv-dpi">Resolution</label>
           <select id="pv-dpi">${dpis.map((d) => `<option value="${d}" ${d === +e.preview_dpi ? 'selected' : ''}>${d} dpi</option>`).join('')}</select>
         </div>
-        <label class="row" title="Scan only the part of the holder where film can be"><input type="checkbox" id="pv-use-area" ${state.useArea && a ? 'checked' : ''} ${a ? '' : 'disabled'}> Only the useful area${a ? ` (${a.w.toFixed(0)} × ${a.h.toFixed(0)} mm)` : ''}</label>
+        <label class="row" title="Scan only the holder's film windows (quicker, and nothing else on screen)"><input type="checkbox" id="pv-use-area" ${state.useArea && crop ? 'checked' : ''} ${crop ? '' : 'disabled'}> ${wins.length ? `Only the film windows (${wins.length})` : crop ? `Only the useful area (${crop.w.toFixed(0)} × ${crop.h.toFixed(0)} mm)` : 'Only the film windows (set up the holder first)'}</label>
         <button class="primary big" id="pv-go">Preview</button>
         <div class="row hidden" id="pv-progress"><div class="bar" style="flex:1"><div></div></div><button class="small" id="pv-cancel">Cancel</button></div>
         <div class="mono" id="pv-msg"></div>
-      </section>
-      <section>
-        <div class="title">Useful area of this holder</div>
-        <div class="muted">The part of the holder where film can be. It is remembered for the ${esc(holder()?.name || 'holder')}, so the next previews are cropped and quicker.</div>
-        <div class="row">
-          <button id="pv-suggest" title="Find the film in the last full preview">Suggest</button>
-          <button id="pv-draw" class="${state.tool === 'area' ? 'on' : ''}" title="Drag a box on the preview">Draw</button>
-          <button id="pv-clear" ${a ? '' : 'disabled'}>Forget</button>
-        </div>
       </section>
       <section>
         <div class="title">View</div>
         <div class="row">
           <button id="pv-rotl" title="Rotate the preview left">⟲ 90°</button>
           <button id="pv-rotr" title="Rotate the preview right">⟳ 90°</button>
-          <span class="muted">${prof.rotation ? `turned ${prof.rotation}°` : 'as scanned'}</span>
+          <span class="muted">${prof.rotation === 270 ? 'horizontal (turned 270°)' : prof.rotation ? `turned ${prof.rotation}°` : 'as scanned'}</span>
         </div>
-        <div class="muted">Turn the preview so the strips run across the screen. Only the view turns; the pictures' own orientation is set per frame.</div>
+        <div class="muted">Only the view turns; new frames take the top of the screen as the top of the picture.</div>
       </section>
       <section>
-        <div class="title">Calibration</div>
-        <div class="muted">The Mac/Linux driver does not correct differences between the scanner's sensor columns, which can leave fine vertical streaks. Calibrating measures them once so NegaScan can remove them.</div>
+        <div class="title">Holder setup <span class="muted">${esc(holder()?.name || '')}</span></div>
+        <div class="muted">Once per holder: put the <b>empty</b> film holder in (no film), take the white cover out of the lid, close the lid, then press Set up. NegaScan finds the holder's film windows and calibrates the scanner across them.</div>
+        <button id="pv-setup">Set up holder…</button>
+        <div class="row hidden" id="pv-setup-progress"><div class="bar" style="flex:1"><div></div></div><button class="small" id="pv-setup-cancel">Cancel</button></div>
+        <div class="mono" id="pv-setup-msg"></div>
+        <div class="windows">${wins.length ? wins.map((w, i) => `
+          <div class="wrow" data-i="${i}">
+            <span class="wid">Window ${i + 1}</span>
+            <label>X <input type="number" step="0.1" data-k="x" value="${w.x}"></label>
+            <label>Y <input type="number" step="0.1" data-k="y" value="${w.y}"></label>
+            <label>W <input type="number" step="0.1" min="5" data-k="w" value="${w.w}"></label>
+            <label>H <input type="number" step="0.1" min="5" data-k="h" value="${w.h}"></label>
+            <button class="small" data-act="del" title="Remove this window">×</button>
+          </div>`).join('') : '<div class="muted">No film windows yet.</div>'}</div>
+        <div class="row">
+          <button class="small" id="pv-detect" title="Find the windows in the last preview (works best with the empty holder)">Detect from preview</button>
+          <button class="small ${state.tool === 'area' ? 'on' : ''}" id="pv-draw" title="Drag a box on the preview to add a window">Draw</button>
+          <button class="small" id="pv-clear" ${wins.length || prof.area ? '' : 'disabled'}>Clear</button>
+        </div>
+        <div class="title sub">Calibration</div>
         <div class="mono" id="pv-cal-status">${calText()}</div>
-        <button id="pv-cal">Calibrate…</button>
-        <div class="row hidden" id="pv-cal-progress"><div class="bar" style="flex:1"><div></div></div></div>
       </section>`;
     const $ = (s) => root.querySelector(s);
     $('#pv-holder').value = state.holderId;
@@ -79,23 +90,38 @@ export function initPreviewPage(view) {
       const h = holder();
       if (h.film_type === 'slide') state.filmType = 'slide';
       else if (state.filmType === 'slide') state.filmType = 'color_negative';
-      view.setRotation(holderProfile().rotation || 0);
+      view.setRotation(holderProfile().rotation ?? 270);
       emit('holder-profile'); emit('viewmode'); render();
     });
     $('#pv-film').addEventListener('change', (ev) => { state.filmType = ev.target.value; emit('viewmode'); });
-    for (const b of root.querySelectorAll('#pv-preset [data-p]')) {
-      b.addEventListener('click', () => { applyPreset(b.dataset.p); emit('quality'); render(); });
-    }
-    $('#pv-dpi').addEventListener('change', (ev) => { state.export.preview_dpi = +ev.target.value; matchPreset(); emit('quality'); render(); });
+    $('#pv-dpi').addEventListener('change', (ev) => { state.export.preview_dpi = +ev.target.value; render(); });
     $('#pv-use-area').addEventListener('change', (ev) => { state.useArea = ev.target.checked; });
     $('#pv-go').addEventListener('click', runPreview);
     $('#pv-cancel').addEventListener('click', () => { if (root.dataset.job) api.cancelJob(root.dataset.job); });
-    $('#pv-suggest').addEventListener('click', suggest);
-    $('#pv-draw').addEventListener('click', () => { state.tool = state.tool === 'area' ? 'select' : 'area'; emit('tool'); render(); toast('Drag a box around the part of the holder where film can be.'); });
-    $('#pv-clear').addEventListener('click', () => saveProfile({ area: null }));
+    $('#pv-setup').addEventListener('click', setupHolder);
+    $('#pv-setup-cancel').addEventListener('click', () => { if (root.dataset.setupJob) api.cancelJob(root.dataset.setupJob); });
+    $('#pv-detect').addEventListener('click', detect);
+    $('#pv-draw').addEventListener('click', () => { state.tool = state.tool === 'area' ? 'select' : 'area'; emit('tool'); render(); if (state.tool === 'area') toast('Drag a box around one film window of the holder.'); });
+    $('#pv-clear').addEventListener('click', () => saveProfile({ windows: [], area: null }));
+    for (const row of root.querySelectorAll('.wrow')) {
+      const i = +row.dataset.i;
+      for (const inp of row.querySelectorAll('input[data-k]')) {
+        inp.addEventListener('change', () => {
+          const w = [...(holderProfile().windows || [])];
+          const v = parseFloat(inp.value);
+          if (!Number.isFinite(v)) return render();
+          w[i] = { ...w[i], [inp.dataset.k]: Math.max(inp.dataset.k === 'w' || inp.dataset.k === 'h' ? 5 : 0, v) };
+          saveProfile({ windows: w });
+        });
+      }
+      row.querySelector('[data-act=del]').addEventListener('click', () => {
+        const w = [...(holderProfile().windows || [])];
+        w.splice(i, 1);
+        saveProfile({ windows: w });
+      });
+    }
     $('#pv-rotl').addEventListener('click', () => rotate(-90));
     $('#pv-rotr').addEventListener('click', () => rotate(90));
-    $('#pv-cal').addEventListener('click', calibrate);
   }
 
   function calText() {
@@ -114,7 +140,7 @@ export function initPreviewPage(view) {
 
   async function saveProfile(patch) {
     try {
-      const p = await api.put(`/api/holders/${encodeURIComponent(state.holderId)}`, { ...holderProfile(), ...patch });
+      const p = await api.put(`/api/holders/${encodeURIComponent(state.holderId)}`, patch);
       state.holderProfiles[state.holderId] = p;
       emit('holder-profile');
       render();
@@ -122,21 +148,25 @@ export function initPreviewPage(view) {
   }
 
   function rotate(delta) {
-    const r = ((holderProfile().rotation || 0) + delta + 360) % 360;
+    const r = ((holderProfile().rotation ?? 270) + delta + 360) % 360;
     view.setRotation(r);
     saveProfile({ rotation: r });
   }
 
-  async function suggest() {
-    if (!state.overview.available) return toast('Run a preview of the whole holder first.');
+  async function detect() {
+    if (!state.overview.available) return toast('Run a preview of the whole holder first (untick "Only the film windows").');
     try {
-      const area = await api.get('/api/preview/suggest-area');
-      await saveProfile({ area });
-      toast(`Useful area set to ${area.w.toFixed(0)} × ${area.h.toFixed(0)} mm. Adjust it with Draw if needed.`);
+      const { windows } = await api.get('/api/preview/detect-windows');
+      if (!windows.length) return toast('No film windows found in this preview. Try Set up holder with the empty holder in.', true);
+      await saveProfile({ windows });
+      toast(`Found ${windows.length} film window${windows.length === 1 ? '' : 's'}. Adjust them below if needed.`);
     } catch (e) { toast(e.message, true); }
   }
 
-  on('area-drawn', (r) => { state.tool = 'select'; emit('tool'); saveProfile({ area: r }); });
+  on('area-drawn', (r) => {
+    state.tool = 'select'; emit('tool');
+    saveProfile({ windows: [...(holderProfile().windows || []), r] });
+  });
 
   async function runPreview() {
     if (!state.device) return toast('No scanner selected.', true);
@@ -147,7 +177,8 @@ export function initPreviewPage(view) {
     btn.disabled = true;
     prog.classList.remove('hidden');
     bar.style.width = '0%';
-    const area = state.useArea ? holderProfile().area : null;
+    const prof = holderProfile();
+    const area = state.useArea ? (windowsBox(prof.windows) || prof.area) : null;
     try {
       const job = await api.preview({ device: state.device, dpi: +state.export.preview_dpi, ...(area ? { area } : {}) });
       root.dataset.job = job.id;
@@ -160,8 +191,8 @@ export function initPreviewPage(view) {
         noteCapture(fin.result?.notes?.bits);
         state.overview = await api.overview();
         emit('overview');
-        msg.textContent = `Preview done${area ? ' (useful area)' : ''}.`;
-        if (!holderProfile().area) toast('Tip: press Suggest to remember the useful area of this holder.');
+        msg.textContent = `Preview done${area ? (prof.windows?.length ? ' (film windows)' : ' (useful area)') : ''}.`;
+        if (!prof.windows?.length) toast('Tip: set up the holder once (Holder setup) so previews show only its film windows.');
       } else msg.textContent = 'Cancelled.';
     } catch (e) {
       toast(e.message, true);
@@ -171,30 +202,41 @@ export function initPreviewPage(view) {
     }
   }
 
-  async function calibrate() {
+  async function setupHolder() {
     if (!state.device) return toast('No scanner selected.', true);
-    const used = [...new Set(presetOrder().map((k) => presets()[k].scan_dpi).concat([+state.export.scan_dpi]))].filter((d) => d <= maxDpi()).sort((a, b) => a - b);
-    const r = await dialog('Calibrate the film unit', [
-      { name: 'dpis', label: 'Resolutions to calibrate', checks: used.map((d) => [String(d), `${d} dpi`, true]) },
-    ], 'Calibrate', 'Take the film holder out of the scanner, make sure nothing lies on the glass, and close the lid. NegaScan scans a narrow strip of the bare, lit film unit at each resolution (about a minute each at 4800 dpi, several at 9600).');
-    if (!r || !r.dpis.length) return;
-    const a = holderProfile().area || filmArea();
-    const prog = root.querySelector('#pv-cal-progress');
+    const used = [...new Set(presetOrder().map((k) => presets()[k].scan_dpi).concat([+state.export.scan_dpi]))]
+      .filter((d) => d <= maxDpi()).sort((a, b) => a - b);
+    const r = await dialog(`Set up the ${holder()?.name || 'holder'}`, [
+      { name: 'find', label: 'Holder', checks: [['windows', 'Find the film windows', true]] },
+      { name: 'dpis', label: 'Calibrate at', checks: used.map((d) => [String(d), `${d} dpi`, d !== 9600]) },
+    ], 'Set up', 'Put the EMPTY film holder in (no film), take the white cover (document mat) out of the lid, and close the lid, exactly as for scanning film. NegaScan scans the whole film unit at low resolution to find the windows, then a narrow strip across them at each resolution (a minute or so each; longer at 9600 dpi).');
+    if (!r) return;
+    const prog = root.querySelector('#pv-setup-progress');
+    const msg = root.querySelector('#pv-setup-msg');
     prog.classList.remove('hidden');
     try {
-      const job = await api.post('/api/calibrate', { device: state.device, dpis: r.dpis.map(Number), x: a.x, w: a.w, y: a.y + 10, h: 8 });
-      calJob = job.id;
-      const fin = await watchJob(job.id, (j) => { prog.querySelector('.bar > div').style.width = `${Math.round(j.progress * 100)}%`; });
-      if (fin.status === 'error') toast(fin.error, true);
-      else if (fin.status === 'done') toast('Calibrated. Put the film holder back; scans are corrected from now on.');
+      const job = await api.post('/api/holder-setup', {
+        device: state.device, holder_id: state.holderId, find_windows: r.find.includes('windows'), calibrate_dpis: r.dpis.map(Number),
+      });
+      root.dataset.setupJob = job.id;
+      const fin = await watchJob(job.id, (j) => {
+        prog.querySelector('.bar > div').style.width = `${Math.round(j.progress * 100)}%`;
+        msg.textContent = j.message || '';
+      });
+      if (fin.status === 'error') { toast(fin.error, true); msg.textContent = ''; }
+      else if (fin.status === 'done') {
+        state.holderProfiles = await api.get('/api/holders');
+        emit('holder-profile');
+        const n = fin.result?.windows?.length;
+        toast(`Holder set up${n ? `: ${n} film window${n === 1 ? '' : 's'}` : ''}${fin.result?.calibrated?.length ? ', calibrated' : ''}. Put your film in the holder and press Preview.`);
+      } else msg.textContent = 'Cancelled.';
     } catch (e) { toast(e.message, true); }
-    finally { calJob = null; prog.classList.add('hidden'); loadCal(); }
+    finally { prog.classList.add('hidden'); await loadCal(); render(); }
   }
 
   on('caps', () => { render(); loadCal(); });
-  on('capture', () => { const el = root.querySelector('#pv-scanner'); if (el) el.innerHTML = scannerLine(); });
-  on('quality', render);
   on('session-loaded', render);
+  on('holder-profile', () => { if (state.page === 'preview') render(); });
   render();
   return { render, loadCal };
 }

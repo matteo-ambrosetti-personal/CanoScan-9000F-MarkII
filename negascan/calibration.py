@@ -33,7 +33,12 @@ def _key(device: str) -> str:
 
 
 def build_gains(raw: np.ndarray) -> tuple[np.ndarray, dict]:
-    """Per-column, per-channel gain from a scan of the bare lit unit."""
+    """Per-column, per-channel gain from a scan of the lit film unit.
+
+    The strip may cross the holder's plastic (the empty holder is in place,
+    as for film): columns that are not fully lit get a gain of 1, so they are
+    left as they are; only the lit columns, where film sits, are corrected.
+    """
     f = raw.astype(np.float32)
     if f.ndim == 2:
         f = f[..., None]
@@ -43,15 +48,23 @@ def build_gains(raw: np.ndarray) -> tuple[np.ndarray, dict]:
     srt = np.sort(core, axis=0)
     n = srt.shape[0]
     cols = srt[n // 10 : max(n // 10 + 1, n - n // 10)].mean(axis=0)  # (W, C)
-    med = np.median(cols, axis=0)
-    gains = cols / np.maximum(med, 1e-6)
-    blocked = float((gains < 0.7).mean())
-    clipped = float((core >= (65535 * 0.995 if raw.dtype == np.uint16 else 0.995)).mean())
+    lev = cols.mean(axis=1)
+    full = float(lev.max()) if lev.size else 0.0
+    bright = lev > 0.3 * full if full > 0 else np.zeros_like(lev, bool)
+    ref = float(np.median(lev[bright])) if bright.any() else 0.0
+    # Fully lit columns only: the shaded edges of a slit are left alone too.
+    lit = lev > 0.8 * ref if ref > 0 else np.zeros_like(lev, bool)
+    med = np.median(cols[lit], axis=0) if lit.any() else np.ones(cols.shape[1], np.float32)
+    gains = np.ones_like(cols)
+    gains[lit] = cols[lit] / np.maximum(med, 1e-6)
+    top = 65535.0 if raw.dtype == np.uint16 else 1.0
+    clipped = float((core[:, lit] >= top * 0.995).mean()) if lit.any() else 0.0
     info = {
         "clipped_fraction": round(clipped, 4),
-        "level": float(med.mean() / 65535) if raw.dtype == np.uint16 else float(med.mean()),
-        "blocked_fraction": round(blocked, 4),
-        "spread": round(float(np.std(gains)), 5),
+        "level": float(med.mean() / top) if lit.any() else 0.0,
+        "lit_fraction": round(float(lit.mean()), 4),
+        "blocked_fraction": round(float(1 - lit.mean()), 4),
+        "spread": round(float(np.std(gains[lit])) if lit.any() else 0.0, 5),
     }
     return np.clip(gains, GAIN_MIN, GAIN_MAX).astype(np.float32), info
 

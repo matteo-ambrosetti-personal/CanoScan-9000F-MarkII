@@ -10,6 +10,13 @@ export const SERIES_COLORS = ['#e0893a', '#4fa3ff', '#57b67a', '#c678dd', '#e5c0
 // Where the top of the photos is in the scan -> clockwise rotation on export.
 export const UP_ROTATION = { top: 0, right: 270, bottom: 180, left: 90 };
 
+// The scanner edge shown at the top of the screen for a view rotation
+// (clockwise degrees): new frames take it as the top of the picture, so
+// exports come out the way the turned preview shows them.
+export const EDGE_AT_TOP = { 0: 'top', 90: 'left', 180: 'bottom', 270: 'right' };
+export const planDefaults = { up: 'top' };
+export function setViewRotation(r) { planDefaults.up = EDGE_AT_TOP[((r % 360) + 360) % 360] || 'top'; }
+
 export const cx = (r) => r.x + r.w / 2;
 export const cy = (r) => r.y + r.h / 2;
 const round = (v) => Math.round(v * 100) / 100;
@@ -21,7 +28,7 @@ export function newSeries({ colorIndex = 0, axis = 'vertical' } = {}) {
     axis, // direction the strip runs: 'vertical' | 'horizontal'
     lockAxis: true, // frames move only along the axis, so they stay in line
     syncSize: false, // resizing one frame resizes all
-    up: 'top', // which edge of the frames is the top of the photos
+    up: planDefaults.up, // which edge of the frames is the top of the photos
     mirror: false,
     frames: [],
   };
@@ -36,7 +43,7 @@ export function newFrame(rect, params, proto = null) {
   return {
     id: uid('f'), rect: { ...rect }, enabled: true,
     params: structuredClone(params),
-    up: proto?.up || 'top',
+    up: proto?.up || planDefaults.up,
     mirror: !!proto?.mirror,
     number: '',
     export: { ...structuredClone(proto?.export || DEFAULT_EXPORT), name: '' },

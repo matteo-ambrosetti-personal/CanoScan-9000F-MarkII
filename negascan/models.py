@@ -33,6 +33,21 @@ class Rect(BaseModel):
     def cx(self) -> float:
         return self.x + self.w / 2
 
+    def contains(self, other: "Rect", tol: float = 0.05) -> bool:
+        return (other.x >= self.x - tol and other.y >= self.y - tol
+                and other.x + other.w <= self.x + self.w + tol and other.y + other.h <= self.y + self.h + tol)
+
+    def intersect(self, other: "Rect") -> Optional["Rect"]:
+        x0, y0 = max(self.x, other.x), max(self.y, other.y)
+        x1, y1 = min(self.x + self.w, other.x + other.w), min(self.y + self.h, other.y + other.h)
+        if x1 - x0 <= 0 or y1 - y0 <= 0:
+            return None
+        return Rect(x=x0, y=y0, w=x1 - x0, h=y1 - y0)
+
+    def expand(self, frac: float) -> "Rect":
+        dx, dy = self.w * frac, self.h * frac
+        return Rect(x=self.x - dx, y=self.y - dy, w=self.w + 2 * dx, h=self.h + 2 * dy)
+
     @property
     def cy(self) -> float:
         return self.y + self.h / 2
@@ -120,6 +135,7 @@ class RenderRequest(BaseModel):
     frame_id: Optional[str] = None
     max_px: int = 1200
     histogram: bool = True
+    margin_pct: float = 0.0  # also show this much around the frame (per side, % of its size)
 
 
 class AnalyzeRequest(BaseModel):
@@ -133,6 +149,12 @@ class AnalyzeRequest(BaseModel):
 class SnapRequest(BaseModel):
     rects: list[Rect]
     search_mm: float = 4.0
+
+
+class FindFramesRequest(BaseModel):
+    holder_id: str
+    film_type: str = "color_negative"
+    windows: list[Rect] = []  # default: the holder profile's windows
 
 
 class FrameJob(BaseModel):
@@ -184,7 +206,17 @@ class CalibrateRequest(BaseModel):
     x: float = 0.0  # mm, start of the strip to calibrate
     w: float = 216.0  # mm
     y: float = 20.0
-    h: float = 8.0
+    h: Optional[float] = None  # strip height; by default shorter at high resolutions
+    windows: list[Rect] = []  # the holder's openings: the strip is placed across them
+
+
+class HolderSetupRequest(BaseModel):
+    """Once per holder, with the empty holder in place: find its windows, then calibrate."""
+    device: str
+    holder_id: str
+    source: Optional[str] = None
+    find_windows: bool = True
+    calibrate_dpis: list[int] = []
 
 
 class NoiseCheckRequest(BaseModel):

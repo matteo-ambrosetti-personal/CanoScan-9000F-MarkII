@@ -1,7 +1,7 @@
 import { state, emit, on, toast, dialog, checkpoint, defaultParams, holderProfile } from './state.js';
 import { api, desktop } from './api.js';
 import { CanvasView } from './canvas-view.js';
-import { migrateStrip, newSeries, normalizeFrame } from './planner.js';
+import { migrateStrip, newSeries, normalizeFrame, setViewRotation } from './planner.js';
 import { initFilmstrip } from './filmstrip.js';
 import { initSteps } from './steps.js';
 import { initPreviewPage } from './page-preview.js';
@@ -61,7 +61,7 @@ function goto(page) {
 
 function serialize(withParams = true) {
   return {
-    version: 5,
+    version: 6,
     holderId: state.holderId,
     filmType: state.filmType,
     roll: state.roll,
@@ -187,7 +187,8 @@ async function init() {
 
   const view = new CanvasView($('canvas'));
   window.negascanView = view; // handy for debugging and UI tests
-  view.rotation = holderProfile().rotation || 0;
+  view.rotation = holderProfile().rotation ?? 270;
+  setViewRotation(view.rotation);
   initPreviewPage(view);
   initSelectPage(view);
   initAdjustPage();
@@ -210,9 +211,9 @@ async function init() {
     emit('viewmode');
   });
   const turn = async (d) => {
-    const r = ((holderProfile().rotation || 0) + d + 360) % 360;
+    const r = ((holderProfile().rotation ?? 270) + d + 360) % 360;
     view.setRotation(r);
-    try { state.holderProfiles[state.holderId] = await api.put(`/api/holders/${encodeURIComponent(state.holderId)}`, { ...holderProfile(), rotation: r }); } catch { /* view only */ }
+    try { state.holderProfiles[state.holderId] = await api.put(`/api/holders/${encodeURIComponent(state.holderId)}`, { rotation: r }); } catch { /* view only */ }
     emit('holder-profile'); emit('change'); emit('quality');
   };
   $('view-rotl').addEventListener('click', () => turn(-90));
