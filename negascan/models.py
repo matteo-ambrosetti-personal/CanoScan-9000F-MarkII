@@ -64,6 +64,8 @@ class ProcessingParams(BaseModel):
     denoise_chroma: float = 0.5  # 0..1 colour noise reduction
     denoise_luma: float = 0.0  # 0..1 luminance smoothing
     despeckle: bool = True  # remove isolated bright/dark/coloured dots
+    shadows: float = 0.0  # -1..1 lift (or deepen) dark tones
+    highlights: float = 0.0  # -1..1 recover (or brighten) light tones
 
 
 class Device(BaseModel):
@@ -108,6 +110,7 @@ class FramePreviewRequest(BaseModel):
     frame_id: str
     rect: Rect
     dpi: int = 600
+    passes: int = 1
     color: bool = True
 
 
@@ -140,10 +143,15 @@ class FrameJob(BaseModel):
     rect: Rect
     params: ProcessingParams
     # Per-frame export overrides (None = use the job's settings).
-    dpi: Optional[int] = None
+    dpi: Optional[int] = None  # saved resolution
+    scan_dpi: Optional[int] = None  # resolution the scanner reads (>= dpi to oversample)
+    passes: Optional[int] = None  # scans averaged together
     format: Optional[ExportFormat] = None
     depth: Optional[Literal[8, 16]] = None
     name: Optional[str] = None  # file name template for this frame
+    quality: Optional[str] = None  # preset name, for {quality} in file names
+    segment: Optional[int] = None
+    frame_no: Optional[str] = None  # printed frame number, e.g. "12A"
 
 
 class ScanJobRequest(BaseModel):
@@ -154,6 +162,9 @@ class ScanJobRequest(BaseModel):
     format: ExportFormat = "tiff16"
     save_raw: bool = False
     save_sidecar: bool = False  # settings .json in <output>/settings/
+    scan_dpi: Optional[int] = None  # default: same as dpi
+    passes: int = 1
+    use_calibration: bool = True
     jpeg_quality: int = 95
     output_dir: str
     roll: str = "roll"
@@ -164,3 +175,28 @@ class ScanJobRequest(BaseModel):
 class FilenameRequest(BaseModel):
     template: str
     fields: dict = {}
+
+
+class CalibrateRequest(BaseModel):
+    device: str
+    source: Optional[str] = None
+    dpis: list[int] = [1200, 2400, 4800]
+    x: float = 0.0  # mm, start of the strip to calibrate
+    w: float = 216.0  # mm
+    y: float = 20.0
+    h: float = 8.0
+
+
+class NoiseCheckRequest(BaseModel):
+    rect: Rect
+    params: ProcessingParams
+    frame_id: Optional[str] = None
+
+
+class EstimateRequest(BaseModel):
+    w_mm: float = 36.0
+    h_mm: float = 24.0
+    scan_dpi: int
+    dpi: int
+    passes: int = 1
+    format: str = "tiff16"

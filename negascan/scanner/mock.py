@@ -117,9 +117,21 @@ def _scene(s: np.ndarray, t: np.ndarray, seed: int) -> np.ndarray:
 class MockBackend:
     name = "mock"
 
-    def __init__(self, holder: str = "35mm", delay: float = 1.0, tpu_height: float | None = None):
+    def __init__(
+        self,
+        holder: str = "35mm",
+        delay: float = 1.0,
+        tpu_height: float | None = None,
+        pass_noise: float = 0.0,
+        column_pattern: float = 0.0,
+    ):
         self.holder = holder
         self.delay = delay
+        # Realism knobs (the app turns them on, tests set them explicitly):
+        # random noise that differs on every pass, and a fixed per-column gain
+        # like the uncalibrated CCD of the real scanner.
+        self.pass_noise = pass_noise
+        self.column_pattern = column_pattern
         # Simulate a scanner that stops short of the requested height (like the
         # 9000F's film unit): lines below this y (mm) are not delivered.
         self.tpu_height = tpu_height
@@ -155,14 +167,23 @@ class MockBackend:
         )
 
     # -- rendering -----------------------------------------------------
-    def render(self, area: Rect, dpi: int, color: bool = True, noise: bool = True) -> np.ndarray:
+    def column_gains(self, area: Rect, dpi: int, w: int) -> np.ndarray:
+        """Fixed gain per sensor column (absolute position at this dpi)."""
+        s = dpi / 25.4
+        start = int(round(area.x * s))
+        rng = np.random.default_rng(1000 + dpi)
+        full = 1 + rng.normal(0, self.column_pattern, (int(AREA_W * s) + 2, 3)).astype(np.float32)
+        idx = np.clip(np.arange(start, start + w), 0, full.shape[0] - 1)
+        return full[idx]
+
+    def render(self, area: Rect, dpi: int, color: bool = True, noise: bool = True, bare: bool = False) -> np.ndarray:
         s = dpi / 25.4
         w = max(1, int(round(area.w * s)))
         h = max(1, int(round(area.h * s)))
         xs = (area.x + (np.arange(w, dtype=np.float32) + 0.5) / s).astype(np.float32)
         ys = (area.y + (np.arange(h, dtype=np.float32) + 0.5) / s).astype(np.float32)
-        img = np.full((h, w, 3), HOLDER_T, dtype=np.float32)
-        windows, strips, frames, mounts = self._layout
+        img = np.full((h, w, 3), 0.8 if bare else HOLDER_T, dtype=np.float32)
+        windows, strips, frames, mounts = ([], [], [], []) if bare else self._layout
 
         def sl(r_x0, r_y0, r_x1, r_y1):
             cx = slice(int(np.searchsorted(xs, r_x0)), int(np.searchsorted(xs, r_x1)))
@@ -211,6 +232,10 @@ class MockBackend:
             seed = zlib.crc32(f"{area.x:.2f},{area.y:.2f},{dpi}".encode())
             rng = np.random.default_rng(seed)
             img *= 1 + rng.normal(0, 0.006, img.shape).astype(np.float32)
+        if self.pass_noise:
+            img += np.random.default_rng().normal(0, self.pass_noise, img.shape).astype(np.float32)
+        if self.column_pattern:
+            img *= self.column_gains(area, dpi, w)[None, :, :]
         img = img.clip(0, 1)
         if not color:
             img = img @ np.array([0.2126, 0.7152, 0.0722], dtype=np.float32)
@@ -230,7 +255,7 @@ class MockBackend:
         area = req.area
         if self.tpu_height is not None and area.y + area.h > self.tpu_height:
             area = Rect(x=area.x, y=area.y, w=area.w, h=max(0.5, self.tpu_height - area.y))
-        img = self.render(area, req.dpi, color=req.color)
+        img = self.render(area, req.dpi, color=req.color, bare=req.purpose == "calibration")
         out = to_uint16(img)
         if req.depth == 8:
             out = (out >> 8).astype(np.uint16) * 257

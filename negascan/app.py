@@ -13,11 +13,14 @@ from fastapi import Body, FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import __version__, export, planner, store
+from . import __version__, calibration, export, planner, quality, store
 from .holders import HOLDERS
 from .jobs import Capture, JobManager, Workspace
 from .models import (
     AnalyzeRequest,
+    CalibrateRequest,
+    EstimateRequest,
+    NoiseCheckRequest,
     FilenameRequest,
     FramePreviewRequest,
     PreviewRequest,
@@ -38,6 +41,7 @@ from .processing.analysis import (
     stride_sample,
 )
 from .processing.pipeline import LUMA, Resolved, as_float_rgb, downsample, histogram, render, to_working
+from .processing import noise
 from .scanner import ScannerError
 
 WEB_DIR = Path(__file__).parent / "web"
@@ -76,6 +80,31 @@ def overview_resolved(img: np.ndarray, params: ProcessingParams) -> Resolved:
     return Resolved(None, lo.astype(np.float32), np.maximum(hi, lo + 1e-3).astype(np.float32))
 
 
+def suggest_film_area(img: np.ndarray, area: Rect, dpi: float, margin_mm: float = 3.0) -> Rect:
+    """Bounding box of the film in a full preview: not holder plastic (dark),
+    not bare lamp light (brightest), with a small margin."""
+    f = as_float_rgb(stride_sample(img, 900))
+    s = dpi / 25.4 * f.shape[1] / img.shape[1]
+    lum = f @ LUMA
+    top = float(np.percentile(lum, 99.9)) or 1.0
+    n = lum / top
+    film = (n > 0.02) & (n < 0.85)
+    # 2 mm blocks, at least half film.
+    b = max(1, int(round(2 * s)))
+    hh, ww = (film.shape[0] // b) * b, (film.shape[1] // b) * b
+    blocks = film[:hh, :ww].reshape(hh // b, b, ww // b, b).mean(axis=(1, 3)) > 0.5
+    ys, xs = np.nonzero(blocks)
+    if len(ys) == 0:
+        return area
+    x0 = area.x + xs.min() * b / s - margin_mm
+    x1 = area.x + (xs.max() + 1) * b / s + margin_mm
+    y0 = area.y + ys.min() * b / s - margin_mm
+    y1 = area.y + (ys.max() + 1) * b / s + margin_mm
+    x0, y0 = max(area.x, x0), max(area.y, y0)
+    x1, y1 = min(area.x + area.w, x1), min(area.y + area.h, y1)
+    return Rect(x=round(x0, 1), y=round(y0, 1), w=round(x1 - x0, 1), h=round(y1 - y0, 1))
+
+
 def create_app(backend) -> FastAPI:
     app = FastAPI(title="NegaScan", version=__version__)
     ws = Workspace()
@@ -99,7 +128,51 @@ def create_app(backend) -> FastAPI:
             "holders": HOLDERS,
             "default_output_dir": store.default_output_dir(),
             "home": str(store.home()),
+            "presets": quality.PRESETS,
+            "preset_order": quality.ORDER,
+            "effective_ppi": quality.EFFECTIVE_PPI,
+            "name_fields": export.FIELDS,
         }
+
+    @app.post("/api/quality/estimate")
+    def quality_estimate(req: EstimateRequest):
+        return quality.estimate(req.w_mm, req.h_mm, req.scan_dpi, req.dpi, req.passes, req.format)
+
+    # -- holders: useful area and orientation -----------------------------
+    @app.get("/api/holders")
+    def holder_profiles():
+        return store.holder_profiles()
+
+    @app.put("/api/holders/{holder_id}")
+    def put_holder(holder_id: str, data: dict = Body(...)):
+        try:
+            return store.save_holder_profile(holder_id, data)
+        except (ValueError, TypeError) as e:
+            raise HTTPException(400, str(e)) from e
+
+    @app.get("/api/preview/suggest-area")
+    def suggest_area():
+        ov = ws.overview
+        if ov is None:
+            raise HTTPException(409, "Run a full preview first")
+        return suggest_film_area(ov.image, ov.area, ov.dpi).model_dump()
+
+    # -- calibration ------------------------------------------------------
+    @app.post("/api/calibrate")
+    def calibrate(req: CalibrateRequest):
+        return jobs.calibrate(req).public()
+
+    @app.get("/api/calibration")
+    def calibration_status(device: str):
+        return {"calibrated": calibration.status(device)}
+
+    # -- noise check -------------------------------------------------------
+    @app.post("/api/noise-check")
+    def noise_check(req: NoiseCheckRequest):
+        raw, dpi, kind = _source(req.rect, req.frame_id)
+        out = noise.check(raw, req.params, dpi)
+        out["source"] = kind
+        return out
 
     @app.get("/api/devices")
     def devices():

@@ -94,7 +94,7 @@ def main(argv: list[str] | None = None) -> None:
 
     port = args.port or _free_port()
     url = f"http://127.0.0.1:{port}/"
-    server = _serve(create_app(make_backend(args.backend)), port)
+    server = _serve(create_app(make_backend(args.backend, mock_realism=True)), port)
     if not _wait_until_up(url):
         print("NegaScan: the local server did not start", file=sys.stderr)
         sys.exit(1)

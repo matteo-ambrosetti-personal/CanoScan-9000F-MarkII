@@ -142,6 +142,12 @@ def _tone(work: np.ndarray, params: ProcessingParams, res: Resolved) -> np.ndarr
         a = float(2.0 ** (params.contrast * 1.5))
         va = np.power(v, a)
         v = va / (va + np.power(1 - v, a) + 1e-12)
+    if params.shadows:
+        # Lift (or deepen) the dark tones; black and white stay put.
+        v = np.clip(v + params.shadows * 0.6 * v * (1 - v) ** 2, 0, 1)
+    if params.highlights:
+        # Positive recovers detail in bright areas by pulling them down a little.
+        v = np.clip(v - params.highlights * 0.6 * v ** 2 * (1 - v), 0, 1)
     return v.astype(np.float32)
 
 

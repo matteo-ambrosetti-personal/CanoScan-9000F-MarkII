@@ -157,3 +157,52 @@ def test_per_frame_export_settings_names_and_sidecars(client, tmp_path):
     assert Image.open(out / "r_S1-01_600.jpg").size == (850, 567)
     r = client.post("/api/filename", json={"template": "{roll}_{nope}", "fields": {"roll": "x", "strip": 1, "frame": 2}}).json()
     assert r["ok"] is False and r["name"] == "x_1-02"
+
+
+def test_holder_profile_suggest_area_calibrate_and_noise_check(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from negascan.app import create_app
+    from negascan.scanner import MultiBackend
+    from negascan.scanner.mock import MockBackend
+
+    monkeypatch.setenv("NEGASCAN_HOME", str(tmp_path / "home"))
+    mock = MockBackend(delay=0, column_pattern=0.02, pass_noise=0.005)
+    dev = "mock:canoscan9000f"
+    with TestClient(create_app(MultiBackend([mock]))) as c:
+        cfg = c.get("/api/config").json()
+        assert cfg["presets"]["ultra"]["passes"] == 2
+        wait(c, c.post("/api/preview", json={"device": dev, "dpi": 75}).json()["id"])
+        area = c.get("/api/preview/suggest-area").json()
+        # The simulated film strips span x 62..157 mm and y 20..259 mm.
+        assert 55 <= area["x"] <= 62 and 157 <= area["x"] + area["w"] <= 164
+        assert 14 <= area["y"] <= 20 and 259 <= area["y"] + area["h"] <= 266
+        saved = c.put("/api/holders/35mm", json={"area": area, "rotation": 90}).json()
+        assert saved["rotation"] == 90 and c.get("/api/holders").json()["35mm"]["area"] == area
+        assert c.put("/api/holders/35mm", json={"rotation": 45}).status_code == 400
+        fin = wait(c, c.post("/api/preview", json={"device": dev, "dpi": 75, "area": area}).json()["id"])
+        assert fin["result"]["area"]["w"] == pytest.approx(area["w"], abs=0.5)
+
+        cal = wait(c, c.post("/api/calibrate", json={"device": dev, "dpis": [300, 600], "x": area["x"], "w": area["w"]}).json()["id"])
+        assert cal["status"] == "done", cal
+        assert [r["dpi"] for r in c.get("/api/calibration", params={"device": dev}).json()["calibrated"]] == [300, 600]
+
+        rect = {"x": 67.5, "y": 64, "w": 24, "h": 36}
+        fp = wait(c, c.post("/api/frame-preview", json={"device": dev, "frame_id": "a", "rect": rect, "dpi": 600, "passes": 2}).json()["id"])
+        assert fp["status"] == "done"
+        nc = c.post("/api/noise-check", json={"rect": rect, "params": {}, "frame_id": "a"}).json()
+        assert nc["ok"] and nc["source"] == "frame" and nc["verdict"]
+
+        out = tmp_path / "q"
+        frames = [{"id": "a", "label": "R1-S1-F01", "strip": 1, "index": 1, "rect": rect, "params": {},
+                   "dpi": 300, "scan_dpi": 600, "passes": 2, "quality": "high", "frame_no": "12A", "format": "png"}]
+        body = {"device": dev, "output_dir": str(out), "roll": "R1", "frames": frames,
+                "filename_template": "{roll}_{segment}-{frame_no}_{quality}_{dpi}", "save_sidecar": True}
+        job = wait(c, c.post("/api/jobs", json=body).json()["id"])
+        assert job["status"] == "done", job
+        from PIL import Image
+        img = Image.open(out / "R1_1-12A_high_300.png")
+        assert img.size == (283, 425)  # saved at 300 dpi although scanned at 600
+        import json
+        side = json.loads((out / "settings" / "R1_1-12A_high_300.json").read_text())
+        assert side["scan_dpi"] == 600 and side["passes"] == 2 and side["scanner_notes"]["calibration_dpi"] == 600

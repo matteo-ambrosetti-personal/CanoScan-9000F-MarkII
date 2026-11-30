@@ -18,9 +18,9 @@ def safe_name(s: str) -> str:
 
 FORMAT_LABEL = {"tiff16": "tif16", "tiff8": "tif8", "jpeg": "jpg", "png": "png"}
 FILM_LABEL = {"color_negative": "C41", "bw_negative": "BW", "slide": "E6"}
-DEFAULT_TEMPLATE = "{roll}_{strip}-{frame:02d}"
-FIELDS = ["roll", "strip", "frame", "n", "label", "date", "time", "dpi", "format", "depth",
-          "film", "color", "width", "height", "wmm", "hmm"]
+DEFAULT_TEMPLATE = "{roll}_{segment}-{frame_no}"
+FIELDS = ["roll", "segment", "strip", "frame", "frame_no", "n", "label", "date", "time", "dpi", "format",
+          "depth", "film", "color", "width", "height", "wmm", "hmm", "quality"]
 
 
 def format_name(template: str, **fields) -> str:
@@ -33,6 +33,12 @@ def format_name_checked(template: str, **fields) -> tuple[str, bool]:
     now = _dt.datetime.now()
     fields.setdefault("date", now.date().isoformat())
     fields.setdefault("time", now.strftime("%H%M%S"))
+    if fields.get("segment") in (None, ""):
+        fields["segment"] = fields.get("strip", "")
+    if fields.get("strip") in (None, ""):
+        fields["strip"] = fields.get("segment", "")
+    if fields.get("frame_no") in (None, "") and isinstance(fields.get("frame"), int):
+        fields["frame_no"] = f"{fields['frame']:02d}"
     for k in FIELDS:
         fields.setdefault(k, "")
     try:

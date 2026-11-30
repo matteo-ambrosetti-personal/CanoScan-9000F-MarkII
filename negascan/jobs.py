@@ -12,10 +12,12 @@ from typing import Any, Callable, Optional
 
 import numpy as np
 
-from . import __version__, export
-from .models import FramePreviewRequest, PreviewRequest, Rect, ScanJobRequest
+from . import __version__, calibration, export
+from .models import CalibrateRequest, FramePreviewRequest, PreviewRequest, Rect, ScanJobRequest
 from .processing.analysis import crop_mm, resolve
 from .processing.pipeline import downsample, render
+from .processing.resample import resample
+from .processing.stack import align_and_average
 from .scanner import ScanCancelled, ScanRequest, ScanResult
 
 
@@ -173,7 +175,8 @@ class JobManager:
             self._update(job, message="Cancelling...")
         return job
 
-    def _scan(self, job: Job, device: str, area: Rect, dpi: int, color: bool, depth: int, source: Optional[str], prog):
+    def _scan(self, job: Job, device: str, area: Rect, dpi: int, color: bool, depth: int, source: Optional[str], prog,
+              purpose: str = "scan", calibrate: bool = True):
         with self._scanner_lock:
             res = self.backend.scan(
                 ScanRequest(
@@ -185,9 +188,36 @@ class JobManager:
                     source=source,
                     progress=prog,
                     cancel=job.cancel,
+                    purpose=purpose,
                 )
             )
-        return fit_area(res)
+        res = fit_area(res)
+        if calibrate and purpose != "calibration":
+            cal = calibration.load(device, res.dpi)
+            if cal is not None:
+                res.image = calibration.apply(res.image, res.area, res.dpi, cal)
+                res.notes = {**res.notes, "calibration_dpi": cal[2]}
+        return res
+
+    def _acquire(self, job: Job, device: str, area: Rect, dpi: int, passes: int, color: bool, depth: int,
+                 source: Optional[str], prog, calibrate: bool = True):
+        """Scan ``passes`` times and average the aligned passes (less random noise)."""
+        passes = max(1, min(8, int(passes or 1)))
+        results = []
+        for k in range(passes):
+            if job.cancel.is_set():
+                raise ScanCancelled()
+
+            def pprog(x, k=k):
+                prog((k + x) / passes)
+
+            results.append(self._scan(job, device, area, dpi, color, depth, source, pprog, calibrate=calibrate))
+        res = results[0]
+        if passes > 1:
+            img, shifts = align_and_average([r.image for r in results])
+            res.image = img
+            res.notes = {**res.notes, "passes": passes, "pass_shifts_px": shifts}
+        return res
 
     # -- job types -----------------------------------------------------
     def preview(self, req: PreviewRequest) -> Job:
@@ -206,15 +236,46 @@ class JobManager:
         def run(job: Job):
             caps = self.backend.capabilities(req.device)
             source = req.source or caps.film_source
-            self._update(job, message=f"Frame preview at {req.dpi} dpi")
-            res = self._scan(
-                job, req.device, req.rect, req.dpi, req.color, 16, source, lambda p: self._update(job, progress=p)
+            self._update(job, message=f"Frame preview at {req.dpi} dpi" + (f", {req.passes} passes" if req.passes > 1 else ""))
+            res = self._acquire(
+                job, req.device, req.rect, req.dpi, req.passes, req.color, 16, source, lambda p: self._update(job, progress=p)
             )
             with self.ws.lock:
                 self.ws.frames[req.frame_id] = Capture(res.image, req.rect, res.dpi, req.device, source)
             self._update(job, result={"frame_id": req.frame_id, "dpi": res.dpi})
 
         return self._submit("frame_preview", run)
+
+    def calibrate(self, req: CalibrateRequest) -> Job:
+        """Scan the bare, lit film unit at each resolution and store the column gains."""
+        dpis = sorted(set(int(d) for d in req.dpis if d > 0))
+
+        def run(job: Job):
+            caps = self.backend.capabilities(req.device)
+            source = req.source or caps.film_source
+            done = []
+            for i, dpi in enumerate(dpis):
+                self._update(job, message=f"Calibrating at {dpi} dpi ({i + 1}/{len(dpis)})", progress=i / len(dpis))
+                area = Rect(x=req.x, y=req.y, w=req.w, h=req.h)
+
+                def prog(x, i=i):
+                    self._update(job, progress=(i + x) / len(dpis))
+
+                res = self._scan(job, req.device, area, dpi, True, 16, source, prog, purpose="calibration")
+                gains, info = calibration.build_gains(res.image)
+                if info["level"] < 0.2 or info["blocked_fraction"] > 0.05:
+                    raise RuntimeError(
+                        "The film unit does not look evenly lit: take the film holder out, make sure nothing "
+                        "lies on the glass, close the lid and try again."
+                    )
+                if info["clipped_fraction"] > 0.01:
+                    raise RuntimeError("The bare film unit is too bright for the sensor at this setting (clipped), "
+                                       "so it cannot be used for calibration.")
+                calibration.save(req.device, res.dpi, res.area.x, gains, info)
+                done.append({"dpi": res.dpi, **info})
+            self._update(job, result={"calibrated": done})
+
+        return self._submit("calibrate", run)
 
     def scan(self, req: ScanJobRequest) -> Job:
         items = [{"frame_id": f.id, "label": f.label, "status": "queued", "files": [], "error": None} for f in req.frames]
@@ -234,6 +295,8 @@ class JobManager:
                 p = fr.params
                 color = not (p.film_type == "bw_negative")
                 dpi = fr.dpi or req.dpi
+                scan_dpi = max(dpi, fr.scan_dpi or req.scan_dpi or dpi)
+                passes = fr.passes or req.passes or 1
                 fmt = fr.format or req.format
                 depth = fr.depth or req.depth
                 if fmt == "tiff16":
@@ -243,7 +306,15 @@ class JobManager:
                     self._update(job, progress=(i + 0.85 * x) / n)
 
                 try:
-                    res = self._scan(job, req.device, fr.rect, dpi, color, depth, source, prog)
+                    res = self._acquire(job, req.device, fr.rect, scan_dpi, passes, color, 16, source, prog,
+                                        calibrate=req.use_calibration)
+                    if res.dpi != dpi:
+                        # Oversampled: average down in linear raw, before inversion.
+                        res.notes = {**res.notes, "scanned_dpi": res.dpi}
+                        res.image = resample(res.image, res.dpi, dpi)
+                        res.area = Rect(x=res.area.x, y=res.area.y,
+                                        w=res.image.shape[1] / (dpi / 25.4), h=res.image.shape[0] / (dpi / 25.4))
+                        res.dpi = dpi
                     item["status"] = "processing"
                     self._update(job)
                     # Lock levels on the same pixels the preview used, so the result matches.
@@ -267,7 +338,10 @@ class JobManager:
                         fr.name or req.filename_template,
                         roll=req.roll,
                         strip=fr.strip,
+                        segment=fr.segment or fr.strip,
                         frame=fr.index,
+                        frame_no=fr.frame_no or f"{fr.index:02d}",
+                        quality=fr.quality or "",
                         n=i + 1,
                         label=fr.label,
                         dpi=res.dpi,
@@ -291,6 +365,8 @@ class JobManager:
                             "frame": fr.label,
                             "rect_mm": fr.rect.model_dump(),
                             "dpi": res.dpi,
+                            "scan_dpi": scan_dpi,
+                            "passes": passes,
                             "format": fmt,
                             "depth": depth,
                             "device": req.device,

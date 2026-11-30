@@ -36,7 +36,7 @@ def main(argv: list[str] | None = None) -> None:
     from .app import create_app
     from .scanner import make_backend
 
-    backend = make_backend(args.backend, args.mock_holder, args.mock_delay)
+    backend = make_backend(args.backend, args.mock_holder, args.mock_delay, mock_realism=True)
     app = create_app(backend)
     url = f"http://{args.host}:{args.port}/"
     print(f"NegaScan running at {url}  (Ctrl+C to stop)")

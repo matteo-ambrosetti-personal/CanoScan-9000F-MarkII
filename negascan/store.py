@@ -88,3 +88,35 @@ def load_preview(name: str) -> Optional[tuple[np.ndarray, Rect, int]]:
         meta = tf.shaped_metadata[0] if tf.shaped_metadata else {}
     area = Rect(**json.loads(meta["area"])) if "area" in meta else Rect(x=0, y=0, w=216, h=297)
     return img, area, int(meta.get("dpi", 150))
+
+
+# -- holder profiles: useful area and preview orientation per holder ---------
+def holders_file() -> Path:
+    home().mkdir(parents=True, exist_ok=True)
+    return home() / "holders.json"
+
+
+def holder_profiles() -> dict:
+    p = holders_file()
+    if not p.exists():
+        return {}
+    try:
+        return json.loads(p.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def save_holder_profile(holder_id: str, data: dict) -> dict:
+    if not NAME_RE.match(holder_id):
+        raise ValueError("bad holder id")
+    profiles = holder_profiles()
+    cur = profiles.get(holder_id, {})
+    area = data.get("area", cur.get("area"))
+    if area is not None:
+        area = Rect(**area).model_dump()
+    rotation = int(data.get("rotation", cur.get("rotation", 0))) % 360
+    if rotation not in (0, 90, 180, 270):
+        raise ValueError("rotation must be 0, 90, 180 or 270")
+    profiles[holder_id] = {"area": area, "rotation": rotation}
+    holders_file().write_text(json.dumps(profiles, indent=1))
+    return profiles[holder_id]

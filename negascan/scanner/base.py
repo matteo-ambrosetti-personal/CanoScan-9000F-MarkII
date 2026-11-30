@@ -30,6 +30,7 @@ class ScanRequest:
     source: Optional[str] = None
     progress: Optional[ProgressFn] = None
     cancel: threading.Event = field(default_factory=threading.Event)
+    purpose: str = "scan"  # "scan" | "preview" | "calibration"
 
 
 @dataclass

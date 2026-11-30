@@ -39,8 +39,13 @@ class MultiBackend:
         return self._for(req.device).scan(req)
 
 
-def make_backend(kind: str = "auto", mock_holder: str = "35mm", mock_delay: float = 1.0):
-    mock = MockBackend(holder=mock_holder, delay=mock_delay)
+def make_backend(kind: str = "auto", mock_holder: str = "35mm", mock_delay: float = 1.0, mock_realism: bool = False):
+    mock = MockBackend(
+        holder=mock_holder,
+        delay=mock_delay,
+        pass_noise=0.01 if mock_realism else 0.0,
+        column_pattern=0.015 if mock_realism else 0.0,
+    )
     if kind == "mock":
         return MultiBackend([mock])
     if kind == "twain" or (kind == "auto" and sys.platform.startswith("win")):
