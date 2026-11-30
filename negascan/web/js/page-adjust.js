@@ -6,6 +6,7 @@ import { state, emit, on, selected, select, frameLabel, allFrames, DEFAULT_PARAM
 import { effectiveParams, ROTATE_CW, ROTATE_CCW, cx, cy } from './planner.js';
 import { api, watchJob } from './api.js';
 import { scanFrames } from './page-export.js';
+import { noteCapture } from './quality.js';
 
 const SLIDERS = [
   ['exposure', 'Exposure', -3, 3, 0.05, (v) => (v > 0 ? '+' : '') + v.toFixed(2)],
@@ -108,7 +109,7 @@ export function initAdjustPage() {
             <label class="row" title="Removes isolated dots (dust, hot pixels, single coloured specks)"><input type="checkbox" id="ad-despeckle" ${p.despeckle !== false ? 'checked' : ''}> Remove isolated dots</label>
             <div class="row"><button id="ad-check" title="Find out what kind of noise this frame has">Noise check</button></div>
             <div class="noise-report" id="ad-report">${reportHtml()}</div>
-            <div class="muted">Noise reduction is scaled to the resolution: judge it after a Rescan at the export resolution. Oversampling and passes (Export page, High/Ultra) remove noise before it is ever amplified.</div>
+            <div class="muted">Noise reduction is scaled to the resolution: judge it after a Rescan at the export resolution. Oversampling and passes (Export page: High, Extra, Max) remove noise before it is ever amplified.</div>
           </section>
           <section>
             <div class="title">Copy settings of this frame</div>
@@ -297,7 +298,11 @@ export function initAdjustPage() {
       const res = await api.render({ rect: s.frame.rect, params, frame_id: s.frame.id, max_px: actual ? 8000 : px });
       if (id !== reqSeq) return;
       box.innerHTML = `<img alt="frame" src="${res.image}">`;
-      root.querySelector('#ad-src').textContent = `${res.source === 'frame' ? 'rescan' : 'preview'} at ${res.source_dpi} dpi · ${res.width} × ${res.height} px shown`;
+      const bits = res.source_bits;
+      const bw = s.frame.params.film_type === 'bw_negative';
+      const depth = bits ? ` · ${bw ? `${bits}-bit grey` : `${bits * 3}-bit colour`}` : '';
+      root.querySelector('#ad-src').textContent = `${res.source === 'frame' ? 'rescan' : 'preview'} at ${res.source_dpi} dpi${depth} · ${res.width} × ${res.height} px shown`;
+      noteCapture(bits);
       drawHisto(root.querySelector('#ad-histo'), res.histogram);
     } catch (e) {
       if (id === reqSeq) box.innerHTML = `<span class="mono">${esc(e.message)}</span>`;

@@ -118,7 +118,7 @@ def check(raw: np.ndarray, params: ProcessingParams, dpi: float) -> dict:
         verdict.append(
             f"Random sensor noise, worst in the {'red green blue'.split()[CHANNELS.index(worst)]} channel "
             f"(signal-to-noise {snr:.0f}:1 where the film is {'dense' if dense > 1 else 'thin'}, density {dense:.1f}). "
-            "Inverting the negative amplifies it. Oversampling (High) halves it, 2 passes (Ultra) cut it further, "
+            "Inverting the negative amplifies it. Oversampling (High, Max) halves it, 2 passes (Extra) cut it further, "
             "and Colour noise reduction smooths what is left."
         )
     if not verdict:

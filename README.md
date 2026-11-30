@@ -27,7 +27,7 @@ Export**.
   type, colour or B&W output, exposure, brightness, contrast, shadows, highlights, gamma, black
   and white points, temperature, tint, saturation, sharpening, colour noise reduction,
   smoothing and dot removal. Everything is applied to the full-resolution scan on export.
-- **Quality presets** (Low, Medium, High, Ultra) set the preview, rescan, scan and saved
+- **Quality presets** (Low, Medium, High, Extra, Max, Ultra, up to 9600 dpi and 48-bit colour) set the preview, rescan, scan and saved
   resolutions, the number of passes and the file format; every value is shown and editable,
   with the pixel size, file size, scan time and the print size each setting supports.
 - **Export** all ticked frames, the selected frame, or **compare qualities** (the same frame at
@@ -119,6 +119,7 @@ Useful options:
 | --- | --- |
 | `--backend mock` | Only the simulator (no scanner needed) |
 | `--mock-holder 35mm\|120\|slides` | Which holder the simulator shows |
+| `--mock-max-dpi 4800` | Highest film resolution the simulator offers (default 9600) |
 | `--port 8765` | Port to listen on |
 | `--no-browser` | Do not open a browser window |
 
@@ -200,29 +201,47 @@ Keyboard shortcuts: press `?` in the app.
 
 ## Quality presets
 
-| Preset | Preview | Scan | Passes | Saved | Format | For |
-| --- | --- | --- | --- | --- | --- | --- |
-| Low | 75 dpi | 600 dpi | 1 | 600 dpi | JPEG | screens, sharing |
-| Medium | 150 dpi | 1200 dpi | 1 | 1200 dpi | TIFF 16-bit | prints up to about 10 × 15 cm |
-| High | 150 dpi | 4800 dpi | 1 | 2400 dpi | TIFF 16-bit | everything the scanner sees, low noise |
-| Ultra | 300 dpi | 4800 dpi | 2 | 4800 dpi | TIFF 16-bit | the cleanest file, slowest |
+| Preset | Preview | Scan | Passes | Saved | Format | 35mm file | For |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Low | 75 dpi | 600 dpi | 1 | 600 dpi | JPEG 24-bit | 0.3 MB | screens, sharing |
+| Medium | 150 dpi | 1200 dpi | 1 | 1200 dpi | TIFF 48-bit | 12 MB | prints up to about 10 × 15 cm |
+| High | 150 dpi | 4800 dpi | 1 | 2400 dpi | TIFF 48-bit | 46 MB | all the real detail, low noise |
+| Extra | 150 dpi | 4800 dpi | 2 | 4800 dpi | TIFF 48-bit | 185 MB | large, clean archive files |
+| Max | 300 dpi | 9600 dpi | 1 | 4800 dpi | TIFF 48-bit | 185 MB | the cleanest 4800 dpi file |
+| Ultra | 300 dpi | 9600 dpi | 1 | 9600 dpi | TIFF 48-bit | 740 MB | every pixel the scanner delivers |
 
-When the scan resolution is higher than the saved one, NegaScan **oversamples**: it averages
-neighbouring pixels in linear raw before inverting the negative, which halves the random noise
-at 2×. Passes are aligned to a fraction of a pixel and averaged.
+File sizes are uncompressed; the TIFFs are saved with lossless compression, so they are
+usually somewhat smaller.
 
-The 9000F Mark II resolves about
+**Colour depth.** "48-bit colour" is 16 bits for each of red, green and blue: every scan is
+captured that way, and TIFF 48-bit keeps it. JPEG and PNG (and TIFF 24-bit) store 8 bits per
+channel. Black and white pictures are saved as 16-bit grey. The Preview page shows what the
+scanner offers and what it really delivered on the last scan ("film up to 9600 dpi, 48-bit
+colour").
+
+**Resolution.** The film unit goes up to 9600 dpi, the highest resolution the scanner driver
+offers for film; if your driver offers less, Max and Ultra are greyed out. The 9000F Mark II
+resolves about
 [1700 ppi of real detail from film](https://www.filmscanner.info/en/CanonCanoScan9000FMark2.html),
-far below its nominal 9600 dpi. The Export page shows both the print size by pixels and the
-size the real detail supports, so you can pick the smallest file that is sharp enough.
+far below 9600, so higher resolutions mostly add grain and sensor noise to the pixels. When the
+scan resolution is higher than the saved one, NegaScan **oversamples**: it averages neighbouring
+pixels in linear raw before inverting the negative, which halves the random noise at 2× (High,
+Max). Passes are aligned to a fraction of a pixel and averaged (Extra). The driver has special
+handling for 9600 dpi film scans, so compare Extra, Max and Ultra on your own film with
+**Compare qualities** before committing a roll to 9600.
+
+The Export page shows the print size by pixels, the size the real detail supports, the file
+size, the scan time (a guess until NegaScan has timed a scan at that resolution on your
+scanner) and the memory a frame needs. A 35mm frame at 9600 dpi is 13606 × 9071 pixels and
+needs about 2.5 GB of memory while it is processed. Exports check the free disk space first.
 
 ## Noise and calibration
 
 Where the coloured specks in smooth areas (sky) come from, and what NegaScan does about each:
 
 - **Random sensor noise.** Dense parts of a negative pass little light, and inverting the
-  negative amplifies their noise, most of all in the blue channel. Fix: oversampling (High),
-  more passes (Ultra) and colour noise reduction.
+  negative amplifies their noise, most of all in the blue channel. Fix: oversampling (High, Max),
+  more passes (Extra) and colour noise reduction.
 - **Fixed column pattern (fine vertical streaks).** Under SANE the film unit's data is
   [raw 16-bit with no gamma table](https://www.rigacci.org/wiki/doku.php/doc/appunti/hardware/canoscan_9000f_mark_ii_negative_film),
   and the driver
@@ -244,7 +263,7 @@ noise it has and what to change.
 
 ## Notes on quality
 
-- Scans are captured at 16 bits per channel in linear (uninverted) mode. The inversion happens in
+- Scans are captured at 16 bits per channel (48-bit colour) in linear (uninverted) mode. The inversion happens in
   NegaScan, not in the scanner driver, so you keep full control.
 - Colour negatives are converted through optical density: the film base (orange mask) is divided
   out, then each channel gets its own black and white point, which removes the mask and any cast.

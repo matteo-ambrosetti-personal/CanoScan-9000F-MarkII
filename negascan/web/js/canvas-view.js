@@ -359,7 +359,7 @@ export class CanvasView {
       ctx.fillStyle = '#7d848d';
       ctx.font = '14px sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText('Load the film holder and press Preview', ax + aw / 2, ay + Math.min(ah / 2, 60));
+      ctx.fillText(state.overview?.available ? 'Loading the preview…' : 'Load the film holder and press Preview', ax + aw / 2, ay + Math.min(ah / 2, 60));
       ctx.textAlign = 'left';
     }
     ctx.strokeStyle = '#3d424a';

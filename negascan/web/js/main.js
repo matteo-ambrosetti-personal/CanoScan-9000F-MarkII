@@ -8,7 +8,7 @@ import { initPreviewPage } from './page-preview.js';
 import { initSelectPage } from './page-select.js';
 import { initAdjustPage } from './page-adjust.js';
 import { initExportPage } from './page-export.js';
-import { applyPreset } from './quality.js';
+import { applyPreset, fitToScanner } from './quality.js';
 import './thumbs.js';
 
 const $ = (id) => document.getElementById(id);
@@ -48,6 +48,7 @@ async function loadCaps() {
     toast(`Could not read scanner options: ${e.message}`, true);
   }
   emit('caps');
+  if (state.caps && fitToScanner()) emit('quality');
 }
 
 function goto(page) {
@@ -60,7 +61,7 @@ function goto(page) {
 
 function serialize(withParams = true) {
   return {
-    version: 4,
+    version: 5,
     holderId: state.holderId,
     filmType: state.filmType,
     roll: state.roll,
@@ -78,12 +79,16 @@ function applySession(data, { layoutOnly = false } = {}) {
     state.holderId = data.holderId || state.holderId;
     state.filmType = data.filmType || state.filmType;
     if (data.roll) state.roll = String(data.roll).replace(/^roll/i, '') || '01';
-    if (data.export) state.export = { ...state.export, ...data.export };
+    if (data.export) state.export = { ...state.export, ...migrateExport(data.export, data.version) };
     else if (data.scan) Object.assign(state.export, { output_dir: data.scan.output_dir || state.export.output_dir });
     $('roll').value = state.roll;
   }
   checkpoint();
   const loaded = data.series || (data.strips || []).map((s, i) => migrateStrip(s, i));
+  if ((data.version || 0) < 5) {
+    // 0.5's "ultra" (4800 dpi, 2 passes) is called "extra" since 0.6.
+    for (const s of loaded) for (const f of s.frames || []) if (f.export?.quality === 'ultra') f.export.quality = 'extra';
+  }
   state.series = loaded.map((s, i) => {
     const series = { ...newSeries({ colorIndex: i }), ...s };
     series.frames = s.frames.map((f) => normalizeFrame({ ...f, params: { ...defaultParams(), ...((!layoutOnly && f.params) || {}) } }, series));
@@ -141,21 +146,30 @@ async function sessionMenu(act) {
   }
 }
 
+// 0.5 had four presets; its "ultra" (4800 dpi, 2 passes) is "extra" since 0.6.
+function migrateExport(ex, version) {
+  if ((version || 0) < 5 && ex.preset === 'ultra') return { ...ex, preset: 'extra' };
+  return ex;
+}
+
 // Export settings, holder and film are remembered between launches.
 function currentPrefs() {
-  return { ...state.export, holder_id: state.holderId, film_type: state.filmType };
+  return { ...state.export, holder_id: state.holderId, film_type: state.filmType, presets_version: state.config.presets_version };
 }
 
 async function loadPrefs() {
   let p = {};
   try { p = await api.get('/api/prefs'); } catch { return; }
+  const migrated = (p.presets_version || 1) < 2 && Object.keys(p).length > 0;
+  if (migrated && p.preset === 'ultra') p = { ...p, preset: 'extra' };
   if (p.preset && p.preset !== 'custom') applyPreset(p.preset);
   for (const [k, v] of Object.entries(p)) {
     if (k === 'holder_id') state.holderId = v;
     else if (k === 'film_type') state.filmType = v;
+    else if (k === 'presets_version') continue;
     else if (k in state.export) state.export[k] = v;
   }
-  let last = JSON.stringify(currentPrefs());
+  let last = migrated ? '' : JSON.stringify(currentPrefs()); // save migrated settings straight away
   setInterval(() => {
     const now = JSON.stringify(currentPrefs());
     if (now === last) return;

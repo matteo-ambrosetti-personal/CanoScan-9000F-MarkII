@@ -17,7 +17,7 @@ from .models import CalibrateRequest, FramePreviewRequest, PreviewRequest, Rect,
 from .processing.analysis import crop_mm, resolve
 from .processing.pipeline import downsample, render
 from .processing.resample import resample
-from .processing.stack import align_and_average
+from .processing.stack import PassAverager
 from .scanner import ScanCancelled, ScanRequest, ScanResult
 
 
@@ -29,6 +29,7 @@ class Capture:
     device: str = ""
     source: Optional[str] = None
     stamp: float = field(default_factory=time.time)
+    bits: Optional[int] = None  # bits per channel the scanner delivered (16 = 48-bit colour)
 
 
 def fit_area(res: ScanResult) -> ScanResult:
@@ -60,7 +61,28 @@ class Workspace:
         self.lock = threading.RLock()
         self.overview: Optional[Capture] = None
         self.frames: dict[str, Capture] = {}
-        self.last_scan: Optional[tuple] = None  # (raw, rect, dpi) of the last exported frame
+        self.last_scan: Optional[tuple] = None  # (raw sample, rect, dpi, full shape) of the last exported frame
+
+    FRAME_CACHE_BYTES = 2 * 2**30  # rescans kept for the Adjust page (a 9600 dpi frame is 740 MB)
+
+    def add_frame(self, frame_id: str, cap: Capture):
+        with self.lock:
+            self.frames.pop(frame_id, None)
+            self.frames[frame_id] = cap
+            while len(self.frames) > 1 and sum(c.image.nbytes for c in self.frames.values()) > self.FRAME_CACHE_BYTES:
+                oldest = min(self.frames, key=lambda k: self.frames[k].stamp)
+                del self.frames[oldest]
+
+    def bits_for(self, frame_id: Optional[str] = None) -> Optional[int]:
+        with self.lock:
+            cap = self.frames.get(frame_id) if frame_id else self.overview
+            return cap.bits if cap else None
+
+    def keep_last_scan(self, raw: np.ndarray, rect: Rect, dpi: int):
+        """A small sample of the last exported raw scan, for diagnostics."""
+        from .processing.analysis import stride_sample
+
+        self.last_scan = (stride_sample(raw, 1500), rect, dpi, list(raw.shape))
 
     def set_overview(self, cap: Capture):
         with self.lock:
@@ -121,6 +143,25 @@ def _jpeg(img8: np.ndarray, quality: int = 85) -> bytes:
     return buf.getvalue()
 
 
+def check_disk_space(req: ScanJobRequest, out_dir: Path) -> None:
+    """Refuse to start an export that cannot fit, rather than stop half way through a roll."""
+    import shutil
+
+    from . import quality
+
+    need = 0
+    for fr in req.frames:
+        dpi = fr.dpi or req.dpi
+        scan_dpi = max(dpi, fr.scan_dpi or req.scan_dpi or dpi)
+        need += quality.output_bytes(fr.rect.w, fr.rect.h, dpi, fr.format or req.format, req.save_raw, scan_dpi)
+    free = shutil.disk_usage(out_dir).free
+    if need * 1.1 + 200 * 2**20 > free:
+        raise RuntimeError(
+            f"Not enough free space in {out_dir}: these files need up to {need / 2**30:.1f} GB "
+            f"and {free / 2**30:.1f} GB is free. Choose another folder or export fewer frames."
+        )
+
+
 class JobManager:
     def __init__(self, backend, workspace: Workspace):
         self.backend = backend
@@ -178,6 +219,7 @@ class JobManager:
     def _scan(self, job: Job, device: str, area: Rect, dpi: int, color: bool, depth: int, source: Optional[str], prog,
               purpose: str = "scan", calibrate: bool = True):
         with self._scanner_lock:
+            t0 = time.time()  # after waiting for the scanner
             res = self.backend.scan(
                 ScanRequest(
                     device=device,
@@ -191,11 +233,19 @@ class JobManager:
                     purpose=purpose,
                 )
             )
+        elapsed = time.time() - t0
         res = fit_area(res)
+        if not res.notes.get("simulated") and purpose in ("scan", "preview") and not job.cancel.is_set():
+            try:
+                from . import store
+
+                store.record_scan_rate(res.dpi, max(0.0, elapsed - 8) / max(1.0, res.area.w * res.area.h))
+            except Exception:  # noqa: BLE001 - only an estimate
+                pass
         if calibrate and purpose != "calibration":
             cal = calibration.load(device, res.dpi)
             if cal is not None:
-                res.image = calibration.apply(res.image, res.area, res.dpi, cal)
+                res.image = calibration.apply(res.image, res.area, res.dpi, cal, inplace=True)
                 res.notes = {**res.notes, "calibration_dpi": cal[2]}
         return res
 
@@ -203,7 +253,8 @@ class JobManager:
                  source: Optional[str], prog, calibrate: bool = True):
         """Scan ``passes`` times and average the aligned passes (less random noise)."""
         passes = max(1, min(8, int(passes or 1)))
-        results = []
+        avg = PassAverager() if passes > 1 else None
+        res = None
         for k in range(passes):
             if job.cancel.is_set():
                 raise ScanCancelled()
@@ -211,12 +262,14 @@ class JobManager:
             def pprog(x, k=k):
                 prog((k + x) / passes)
 
-            results.append(self._scan(job, device, area, dpi, color, depth, source, pprog, calibrate=calibrate))
-        res = results[0]
-        if passes > 1:
-            img, shifts = align_and_average([r.image for r in results])
-            res.image = img
-            res.notes = {**res.notes, "passes": passes, "pass_shifts_px": shifts}
+            r = self._scan(job, device, area, dpi, color, depth, source, pprog, calibrate=calibrate)
+            if avg is None:
+                return r
+            avg.add(r.image)
+            r.image = None  # keep only the running sum
+            res = res or r
+        res.image = avg.result()
+        res.notes = {**res.notes, "passes": passes, "pass_shifts_px": avg.shifts}
         return res
 
     # -- job types -----------------------------------------------------
@@ -227,7 +280,7 @@ class JobManager:
             area = req.area or next((s.area_mm for s in caps.sources if s.name == source), caps.sources[0].area_mm)
             self._update(job, message=f"Previewing at {req.dpi} dpi")
             res = self._scan(job, req.device, area, req.dpi, True, 16, source, lambda p: self._update(job, progress=p))
-            self.ws.set_overview(Capture(res.image, res.area, res.dpi, req.device, source))
+            self.ws.set_overview(Capture(res.image, res.area, res.dpi, req.device, source, bits=res.notes.get("bits")))
             self._update(job, result={"area": res.area.model_dump(), "dpi": res.dpi, "shape": list(res.image.shape), "notes": res.notes})
 
         return self._submit("preview", run)
@@ -240,9 +293,8 @@ class JobManager:
             res = self._acquire(
                 job, req.device, req.rect, req.dpi, req.passes, req.color, 16, source, lambda p: self._update(job, progress=p)
             )
-            with self.ws.lock:
-                self.ws.frames[req.frame_id] = Capture(res.image, req.rect, res.dpi, req.device, source)
-            self._update(job, result={"frame_id": req.frame_id, "dpi": res.dpi})
+            self.ws.add_frame(req.frame_id, Capture(res.image, req.rect, res.dpi, req.device, source, bits=res.notes.get("bits")))
+            self._update(job, result={"frame_id": req.frame_id, "dpi": res.dpi, "bits": res.notes.get("bits")})
 
         return self._submit("frame_preview", run)
 
@@ -285,6 +337,7 @@ class JobManager:
             caps = self.backend.capabilities(req.device)
             source = req.source or caps.film_source
             out_dir.mkdir(parents=True, exist_ok=True)
+            check_disk_space(req, out_dir)
             n = len(req.frames)
             for i, fr in enumerate(req.frames):
                 if job.cancel.is_set():
@@ -331,7 +384,7 @@ class JobManager:
                         mean_retry = float(downsample(out_retry, 256).mean()) / 65535
                         if abs(mean_retry - 0.5) < abs(mean - 0.5):
                             resolved, out16, levels_source = retry, out_retry, "final-scan fallback"
-                    self.ws.last_scan = (res.image, fr.rect, res.dpi)
+                    self.ws.keep_last_scan(res.image, fr.rect, res.dpi)
                     if depth == 8:
                         out16 = (out16 >> 8).astype(np.uint16) * 257
                     name = export.format_name(
@@ -382,6 +435,9 @@ class JobManager:
                     job.thumbs[fr.id] = _jpeg((small >> 8).astype(np.uint8))
                     item["files"] = [str(f) for f in files]
                     item["size"] = [int(out16.shape[1]), int(out16.shape[0])]
+                    item["dpi"] = res.dpi
+                    item["scan_dpi"] = res.notes.get("scanned_dpi", res.dpi)
+                    item["bits"] = res.notes.get("bits")
                     item["status"] = "done"
                 except ScanCancelled:
                     item["status"] = "cancelled"

@@ -124,8 +124,12 @@ class MockBackend:
         tpu_height: float | None = None,
         pass_noise: float = 0.0,
         column_pattern: float = 0.0,
+        max_dpi: int = 9600,
     ):
         self.holder = holder
+        # The film unit's top resolution (9600 like the real 9000F Mark II;
+        # lower values simulate a driver that offers less).
+        self.max_dpi = max_dpi
         self.delay = delay
         # Realism knobs (the app turns them on, tests set them explicitly):
         # random noise that differs on every pass, and a fixed per-column gain
@@ -162,8 +166,8 @@ class MockBackend:
             gray_mode="16 bits gray",
             color_mode_8="Color",
             gray_mode_8="Gray",
-            resolutions=[75, 150, 300, 600, 1200, 2400, 4800],
-            max_optical_dpi=4800,
+            resolutions=[d for d in (75, 150, 300, 600, 1200, 2400, 4800, 9600) if d <= self.max_dpi],
+            max_optical_dpi=self.max_dpi,
         )
 
     # -- rendering -----------------------------------------------------
@@ -242,8 +246,8 @@ class MockBackend:
         return img
 
     def scan(self, req: ScanRequest) -> ScanResult:
-        if req.dpi <= 0:
-            raise ScannerError("invalid resolution")
+        if req.dpi <= 0 or req.dpi > self.max_dpi:
+            raise ScannerError(f"invalid resolution {req.dpi} (this scanner goes up to {self.max_dpi} dpi)")
         steps = 10
         for i in range(steps):
             if req.cancel.is_set():
@@ -261,4 +265,5 @@ class MockBackend:
             out = (out >> 8).astype(np.uint16) * 257
         if req.progress:
             req.progress(1.0)
-        return ScanResult(image=out, dpi=req.dpi, area=req.area)
+        return ScanResult(image=out, dpi=req.dpi, area=req.area,
+                          notes={"bits": 8 if req.depth == 8 else 16, "simulated": True})

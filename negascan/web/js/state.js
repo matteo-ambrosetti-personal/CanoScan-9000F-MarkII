@@ -12,6 +12,7 @@ export const state = {
   devices: [],
   device: null,
   caps: null,
+  captureBits: null, // bits per channel the scanner really delivered on the last scan
   page: 'preview', // 'preview' | 'select' | 'adjust' | 'export'
   holderId: '35mm',
   holderProfiles: {}, // holder id -> { area, rotation }

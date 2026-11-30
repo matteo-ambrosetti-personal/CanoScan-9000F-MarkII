@@ -23,6 +23,7 @@ from ..models import ProcessingParams
 LUMA = np.array([0.2126, 0.7152, 0.0722], dtype=np.float32)
 DENSITY_RANGE = 2.4  # log10 exposure range mapped to the output (about 8 stops)
 CHUNK_ROWS = 512
+CHUNK_PIXELS = 3_000_000  # per strip: a 9600 dpi frame is 13600 px wide, so ~220 rows
 
 
 @dataclass
@@ -75,9 +76,11 @@ def downsample(img: np.ndarray, max_px: int) -> np.ndarray:
     hh, ww = (h // f) * f, (w // f) * f
     if hh == 0 or ww == 0:
         return img
-    v = img[:hh, :ww].astype(np.float32)
-    shape = (hh // f, f, ww // f, f) + v.shape[2:]
-    out = v.reshape(shape).mean(axis=(1, 3))
+    out = np.empty((hh // f, ww // f) + img.shape[2:], np.float32)
+    band = f * max(1, 512 // f)  # strips of rows: no full float copy of a large scan
+    for y0 in range(0, hh, band):
+        v = img[y0 : min(hh, y0 + band), :ww].astype(np.float32)
+        out[y0 // f : y0 // f + v.shape[0] // f] = v.reshape((v.shape[0] // f, f, ww // f, f) + v.shape[2:]).mean(axis=(1, 3))
     if np.issubdtype(img.dtype, np.integer):
         out = (out + 0.5).astype(img.dtype)
     return out
@@ -240,8 +243,9 @@ def render(
     out = np.empty((h, w, 3), dtype=out_dtype)
     rc, rl = noise_radii(params, dpi)
     margin = (8 if params.sharpen > 0 else 0) + 3 * max(rc, rl) + (2 if params.despeckle else 0)
-    for y0 in range(0, h, CHUNK_ROWS):
-        y1 = min(h, y0 + CHUNK_ROWS)
+    rows = max(32, min(CHUNK_ROWS, CHUNK_PIXELS // max(1, w)))
+    for y0 in range(0, h, rows):
+        y1 = min(h, y0 + rows)
         a0, a1 = max(0, y0 - margin), min(h, y1 + margin)
         chunk = as_float_rgb(raw[a0:a1])
         v = _tone(to_working(chunk, params, res.film_base), params, res)

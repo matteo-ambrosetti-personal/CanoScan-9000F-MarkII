@@ -6,7 +6,15 @@ Everything it needs is inside the app, including the scanner driver: no Homebrew
 2. Open NegaScan. The first time, macOS says it cannot check the app for malicious software, because it is not signed with a paid Apple Developer account. Click Done, then open System Settings > Privacy & Security, scroll down and click **Open Anyway** next to NegaScan. From then on it opens normally.
 3. Switch on the scanner and connect it by USB. If NegaScan does not find it, quit Image Capture and Canon IJ Scan Utility, which can hold on to it.
 
-## What's new in 0.5
+## What's new in 0.6
+
+- **Six quality presets**: Low, Medium, High, Extra, Max and Ultra. **Max** scans at the full 9600 dpi and averages down to 4800; **Ultra** keeps every pixel at 9600 dpi. Extra is 0.5's Ultra (4800 dpi, two passes); saved sessions and settings move over automatically.
+- **48-bit colour, clearly labelled**: TIFF files were already 16 bits per channel; the format is now called "TIFF 48-bit colour", and the app shows what the scanner offers and really delivered ("film up to 9600 dpi, 48-bit colour").
+- Presets your scanner driver can't do are greyed out, with the reason.
+- **9600 dpi made practical**: processing runs in strips so a 740 MB frame fits in memory, exports check free disk space first, the Export page shows the memory a frame needs, and scan times are learned from your scanner.
+- Compare qualities offers all six presets (High, Max and Ultra ticked).
+
+## What was new in 0.5
 
 - Four pages, each with its own settings: **Preview, Select, Adjust, Export**.
 - **Preview** remembers, per holder, the useful area (previews are cropped and quicker) and the view rotation (strips can run across the screen).

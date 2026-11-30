@@ -130,13 +130,15 @@ def create_app(backend) -> FastAPI:
             "home": str(store.home()),
             "presets": quality.PRESETS,
             "preset_order": quality.ORDER,
+            "presets_version": quality.PRESETS_VERSION,
             "effective_ppi": quality.EFFECTIVE_PPI,
             "name_fields": export.FIELDS,
         }
 
     @app.post("/api/quality/estimate")
     def quality_estimate(req: EstimateRequest):
-        return quality.estimate(req.w_mm, req.h_mm, req.scan_dpi, req.dpi, req.passes, req.format)
+        return quality.estimate(req.w_mm, req.h_mm, req.scan_dpi, req.dpi, req.passes, req.format,
+                                rates=store.scan_rates())
 
     # -- holders: useful area and orientation -----------------------------
     @app.get("/api/prefs")
@@ -255,6 +257,7 @@ def create_app(backend) -> FastAPI:
             "height": int(img8.shape[0]),
             "source": kind,
             "source_dpi": dpi,
+            "source_bits": ws.bits_for(req.frame_id if kind == "frame" else None),
             "resolved": resolved.as_dict(),
         }
         if req.histogram:
@@ -379,12 +382,14 @@ def create_app(backend) -> FastAPI:
                 "python": platform.python_version(),
                 "platform": platform.platform(),
                 "machine": platform.machine(),
+                "scan_rates_s_per_mm2": store.scan_rates(),
             }
             ov = ws.overview
             if ov is not None:
                 img = ov.image
                 info["overview"] = {
                     "dpi": ov.dpi,
+                    "bits_per_channel": ov.bits,
                     "area": ov.area.model_dump(),
                     "shape": list(img.shape),
                     "dtype": str(img.dtype),
@@ -394,9 +399,9 @@ def create_app(backend) -> FastAPI:
                 }
                 z.writestr("overview_raw.tif", tif_bytes(stride_sample(img, 600)))
             if ws.last_scan is not None:
-                raw, rect, dpi = ws.last_scan
-                info["last_scan"] = {"rect_mm": rect.model_dump(), "dpi": dpi, "shape": list(raw.shape)}
-                z.writestr("last_scan_raw.tif", tif_bytes(stride_sample(raw, 1500)))
+                sample, rect, dpi, shape = ws.last_scan
+                info["last_scan"] = {"rect_mm": rect.model_dump(), "dpi": dpi, "shape": shape}
+                z.writestr("last_scan_raw.tif", tif_bytes(sample))
             sidecars = []
             for job in sorted(jobs.jobs.values(), key=lambda j: -j.created)[:3]:
                 for it in job.items:

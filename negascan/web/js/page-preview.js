@@ -1,9 +1,9 @@
 // Preview page: holder, film, quality, preview resolution, the holder's
 // useful area, view orientation and scanner calibration.
 
-import { state, emit, on, toast, holder, holderProfile, dialog, filmArea } from './state.js';
+import { state, emit, on, toast, holder, holderProfile, dialog, filmArea, maxDpi } from './state.js';
 import { api, watchJob } from './api.js';
-import { presets, presetOrder, presetLabel, applyPreset, matchPreset } from './quality.js';
+import { presets, presetOrder, presetLabel, applyPreset, matchPreset, presetButtons, scannerLine, noteCapture } from './quality.js';
 
 export function initPreviewPage(view) {
   const root = document.getElementById('side-preview');
@@ -31,8 +31,9 @@ export function initPreviewPage(view) {
       </section>
       <section>
         <div class="title">Quality <span class="muted">${presetLabel(e.preset)}</span></div>
-        <div class="seg scope" id="pv-preset">${presetOrder().map((k) => `<button data-p="${k}" class="${e.preset === k ? 'on' : ''}">${presetLabel(k)}</button>`).join('')}</div>
+        ${presetButtons('pv-preset', e.preset)}
         <div class="muted">${e.preset === 'custom' ? 'Custom settings (see the Export page).' : presets()[e.preset]?.summary || ''}</div>
+        <div class="muted scanner-line" id="pv-scanner">${scannerLine()}</div>
       </section>
       <section>
         <div class="title">Preview</div>
@@ -156,6 +157,7 @@ export function initPreviewPage(view) {
       });
       if (fin.status === 'error') toast(`Preview failed: ${fin.error}`, true);
       else if (fin.status === 'done') {
+        noteCapture(fin.result?.notes?.bits);
         state.overview = await api.overview();
         emit('overview');
         msg.textContent = `Preview done${area ? ' (useful area)' : ''}.`;
@@ -171,10 +173,10 @@ export function initPreviewPage(view) {
 
   async function calibrate() {
     if (!state.device) return toast('No scanner selected.', true);
-    const used = [...new Set(presetOrder().map((k) => presets()[k].scan_dpi).concat([+state.export.scan_dpi]))].sort((a, b) => a - b);
+    const used = [...new Set(presetOrder().map((k) => presets()[k].scan_dpi).concat([+state.export.scan_dpi]))].filter((d) => d <= maxDpi()).sort((a, b) => a - b);
     const r = await dialog('Calibrate the film unit', [
       { name: 'dpis', label: 'Resolutions to calibrate', checks: used.map((d) => [String(d), `${d} dpi`, true]) },
-    ], 'Calibrate', 'Take the film holder out of the scanner, make sure nothing lies on the glass, and close the lid. NegaScan scans a narrow strip of the bare, lit film unit at each resolution (about a minute each at 4800 dpi).');
+    ], 'Calibrate', 'Take the film holder out of the scanner, make sure nothing lies on the glass, and close the lid. NegaScan scans a narrow strip of the bare, lit film unit at each resolution (about a minute each at 4800 dpi, several at 9600).');
     if (!r || !r.dpis.length) return;
     const a = holderProfile().area || filmArea();
     const prog = root.querySelector('#pv-cal-progress');
@@ -190,6 +192,7 @@ export function initPreviewPage(view) {
   }
 
   on('caps', () => { render(); loadCal(); });
+  on('capture', () => { const el = root.querySelector('#pv-scanner'); if (el) el.innerHTML = scannerLine(); });
   on('quality', render);
   on('session-loaded', render);
   render();

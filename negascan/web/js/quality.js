@@ -1,15 +1,70 @@
 // Quality presets on the client: applying them and working out what a frame
 // will actually be scanned and saved with.
 
-import { state } from './state.js';
+import { state, maxDpi, emit, toast } from './state.js';
 
 export const PRESET_KEYS = ['preview_dpi', 'frame_preview_dpi', 'scan_dpi', 'passes', 'dpi', 'format', 'depth'];
-export const FORMAT_NAMES = { tiff16: 'TIFF 16-bit', tiff8: 'TIFF 8-bit', jpeg: 'JPEG', png: 'PNG' };
+// Colour bit depth is counted over the three channels: 16 bits per channel = 48-bit colour.
+export const FORMAT_NAMES = { tiff16: 'TIFF 48-bit colour', tiff8: 'TIFF 24-bit colour', jpeg: 'JPEG 24-bit', png: 'PNG 24-bit' };
+const FORMAT_NAMES_BW = { tiff16: 'TIFF 16-bit grey', tiff8: 'TIFF 8-bit grey', jpeg: 'JPEG 8-bit grey', png: 'PNG 8-bit grey' };
+export function formatName(fmt, bw = false) { return (bw ? FORMAT_NAMES_BW : FORMAT_NAMES)[fmt] || fmt; }
 export const FORMAT_LABEL = { tiff16: 'tif16', tiff8: 'tif8', jpeg: 'jpg', png: 'png' };
 export const FORMAT_EXT = { tiff16: '.tif', tiff8: '.tif', jpeg: '.jpg', png: '.png' };
 
 export function presets() { return state.config?.presets || {}; }
-export function presetOrder() { return state.config?.preset_order || ['low', 'medium', 'high', 'ultra']; }
+export function presetOrder() { return state.config?.preset_order || ['low', 'medium', 'high', 'extra', 'max', 'ultra']; }
+
+// A preset needs the scanner to offer its scan resolution for film.
+export function presetAvailable(name) {
+  const p = presets()[name];
+  return !p || p.scan_dpi <= maxDpi();
+}
+
+export function unavailableNote() {
+  return `Your scanner driver offers up to ${maxDpi()} dpi for film.`;
+}
+
+// The six preset buttons (3 x 2), with the ones the scanner can't do greyed out.
+export function presetButtons(id, current) {
+  return `<div class="seg scope presets" id="${id}">${presetOrder().map((k) => {
+    const ok = presetAvailable(k);
+    const p = presets()[k] || {};
+    const tip = ok ? `${p.scan_dpi} dpi scan${p.passes > 1 ? ` × ${p.passes}` : ''}, saved at ${p.dpi} dpi, ${formatName(p.format)}` : unavailableNote();
+    return `<button data-p="${k}" class="${current === k ? 'on' : ''}" ${ok ? '' : 'disabled'} title="${tip}">${presetLabel(k)}</button>`;
+  }).join('')}</div>`;
+}
+
+// What the scanner offers and what it really delivered on the last scan.
+export function scannerLine() {
+  if (!state.caps) return '';
+  const top = maxDpi();
+  const bits = state.captureBits;
+  const depth = bits ? (bits >= 16 ? '48-bit colour (16 bits per channel)' : `${bits * 3}-bit colour (${bits} bits per channel)`) : '48-bit colour expected (shown after the first scan)';
+  return `This scanner: film up to <b>${top} dpi</b>, ${depth}.`;
+}
+
+// Note what a scan really delivered; warn once if film mode gives less than 16 bits.
+let warnedBits = false;
+export function noteCapture(bits) {
+  if (!bits || bits === state.captureBits) return;
+  state.captureBits = bits;
+  emit('capture');
+  if (bits < 16 && !warnedBits) {
+    warnedBits = true;
+    toast(`The scanner sent ${bits} bits per channel, not 16: files are limited to ${bits * 3}-bit colour. Save diagnostics (Session menu) so this can be looked into.`, true);
+  }
+}
+
+// Presets above what the scanner offers can't be used: fall back to the best one that fits.
+export function fitToScanner() {
+  const e = state.export;
+  if (e.scan_dpi <= maxDpi() && e.dpi <= maxDpi() && e.frame_preview_dpi <= maxDpi()) return false;
+  const best = [...presetOrder()].reverse().find((k) => presetAvailable(k)) || 'high';
+  const was = presetLabel(e.preset);
+  applyPreset(best);
+  toast(`${unavailableNote()} Quality set to ${presetLabel(best)} instead of ${was}.`);
+  return true;
+}
 export function presetLabel(name) { return name === 'custom' ? 'Custom' : presets()[name]?.label || name; }
 
 // Set the global export settings from a preset.
@@ -39,11 +94,12 @@ export function frameExport(frame) {
   else if (q === 'custom') v = { ...state.export, ...pick(ex, ['scan_dpi', 'passes', 'dpi', 'format']) };
   else v = presets()[q] || state.export;
   const format = v.format;
+  const top = maxDpi();
   return {
     quality: q === 'default' ? state.export.preset : q,
-    scan_dpi: Math.max(+v.dpi, +v.scan_dpi || +v.dpi),
+    scan_dpi: Math.min(top, Math.max(+v.dpi, +v.scan_dpi || +v.dpi)),
     passes: +v.passes || 1,
-    dpi: +v.dpi,
+    dpi: Math.min(top, +v.dpi),
     format,
     depth: format === 'tiff16' ? 16 : 8,
     name: ex.name || '',

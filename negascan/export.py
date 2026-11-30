@@ -87,6 +87,8 @@ def write_image(img16: np.ndarray, path: Path, fmt: str, dpi: int, jpeg_quality:
             resolution=(dpi, dpi),
             resolutionunit="INCH",
             compression="zlib",
+            predictor=True,  # smaller lossless files for 16-bit images
+            rowsperstrip=64,  # strips are compressed in parallel (9600 dpi files are large)
             software="NegaScan",
         )
         return path
@@ -126,6 +128,8 @@ def write_raw(raw16: np.ndarray, path: Path, dpi: int) -> Path:
         resolution=(dpi, dpi),
         resolutionunit="INCH",
         compression="zlib",
+        predictor=True,
+        rowsperstrip=64,
         software="NegaScan",
     )
     return path

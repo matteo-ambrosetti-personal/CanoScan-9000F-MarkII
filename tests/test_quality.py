@@ -14,10 +14,25 @@ from negascan.scanner.base import ScanRequest
 from negascan.scanner.mock import MockBackend
 
 
+ORDER_TIFF = ["medium", "high", "extra", "max", "ultra"]
+
+
 def test_presets_and_estimate():
-    assert quality.ORDER == ["low", "medium", "high", "ultra"]
+    assert quality.ORDER == ["low", "medium", "high", "extra", "max", "ultra"]
     hi = quality.PRESETS["high"]
     assert hi["scan_dpi"] == 4800 and hi["dpi"] == 2400
+    assert quality.PRESETS["extra"]["passes"] == 2 and quality.PRESETS["extra"]["dpi"] == 4800
+    assert quality.PRESETS["max"]["scan_dpi"] == 9600 and quality.PRESETS["max"]["dpi"] == 4800
+    assert quality.PRESETS["ultra"]["scan_dpi"] == 9600 and quality.PRESETS["ultra"]["dpi"] == 9600
+    assert all(quality.PRESETS[k]["depth"] == 16 for k in ORDER_TIFF)
+    u = quality.estimate(36, 24, 9600, 9600, 1, "tiff16")
+    assert u["pixels"] == [13606, 9071] and u["ram_gb"] > 1.5
+    assert quality.output_bytes(36, 24, 9600, "tiff16") == pytest.approx(13606 * 9071 * 6, rel=0.01)
+    # A measured scan rate replaces the guess.
+    guess = quality.estimate(36, 24, 4800, 2400, 1, "tiff16")
+    learned = quality.estimate(36, 24, 4800, 2400, 1, "tiff16", rates={"4800": 0.5})
+    assert learned["scan_time_measured"] and not guess["scan_time_measured"]
+    assert learned["scan_seconds"] == round(36 * 24 * 0.5 + 8)
     e = quality.estimate(36, 24, 4800, 2400, 1, "tiff16")
     assert e["pixels"] == [3402, 2268]
     assert e["print_cm_300"] == [28.8, 19.2]

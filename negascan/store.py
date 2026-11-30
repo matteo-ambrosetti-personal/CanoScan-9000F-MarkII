@@ -99,7 +99,7 @@ def holders_file() -> Path:
 PREF_KEYS = {
     "preset", "preview_dpi", "frame_preview_dpi", "scan_dpi", "passes", "dpi", "format", "depth",
     "output_dir", "filename_template", "jpeg_quality", "save_raw", "save_sidecar", "use_calibration",
-    "holder_id", "film_type",
+    "holder_id", "film_type", "presets_version",
 }
 
 
@@ -121,6 +121,30 @@ def save_prefs(data: dict) -> dict:
     home().mkdir(parents=True, exist_ok=True)
     prefs_file().write_text(json.dumps(keep, indent=1))
     return keep
+
+
+def rates_file() -> Path:
+    return home() / "scan_rates.json"
+
+
+def scan_rates() -> dict:
+    """Measured scan time on this scanner: seconds per square millimetre per pass, by dpi."""
+    try:
+        data = json.loads(rates_file().read_text())
+        return {str(k): float(v) for k, v in data.items()} if isinstance(data, dict) else {}
+    except (OSError, ValueError, TypeError):
+        return {}
+
+
+def record_scan_rate(dpi: int, seconds_per_mm2: float) -> dict:
+    """Blend a new timing into the stored rate for that resolution (recent scans weigh more)."""
+    rates = scan_rates()
+    key = str(int(dpi))
+    old = rates.get(key)
+    rates[key] = round(seconds_per_mm2 if old is None else 0.6 * old + 0.4 * seconds_per_mm2, 6)
+    home().mkdir(parents=True, exist_ok=True)
+    rates_file().write_text(json.dumps(rates, indent=1))
+    return rates
 
 
 def holder_profiles() -> dict:

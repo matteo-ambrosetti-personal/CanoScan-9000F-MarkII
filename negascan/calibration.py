@@ -91,8 +91,12 @@ def load(device: str, dpi: int) -> Optional[tuple[np.ndarray, float, int]]:
     return d["gains"].astype(np.float32), float(d["x0"]), int(d["dpi"])
 
 
-def apply(raw: np.ndarray, area: Rect, dpi: int, cal: tuple[np.ndarray, float, int]) -> np.ndarray:
-    """Divide each column by the calibrated gain at its position on the film unit."""
+def apply(raw: np.ndarray, area: Rect, dpi: int, cal: tuple[np.ndarray, float, int], inplace: bool = False) -> np.ndarray:
+    """Divide each column by the calibrated gain at its position on the film unit.
+
+    Works in strips of rows (a 9600 dpi frame is 740 MB); ``inplace`` reuses
+    the input's memory for a uint16 scan.
+    """
     gains, x0, cdpi = cal
     w = raw.shape[1]
     s = dpi / 25.4
@@ -120,11 +124,15 @@ def apply(raw: np.ndarray, area: Rect, dpi: int, cal: tuple[np.ndarray, float, i
         for c in range(nch):
             gc = g[:, min(c, g.shape[1] - 1)]
             col_gain[inside, c] = np.interp(xs[inside], cxs, gc)
-    f = raw.astype(np.float32)
-    if raw.ndim == 2:
-        f /= col_gain[:, 0][None, :]
-    else:
-        f /= col_gain[None, :, :]
-    if raw.dtype == np.uint16:
-        return np.clip(f + 0.5, 0, 65535).astype(np.uint16)
-    return f.astype(raw.dtype)
+    inv = (1.0 / col_gain).astype(np.float32)
+    inv = inv[:, 0][None, :] if raw.ndim == 2 else inv[None, :, :]
+    out = raw if inplace else np.empty_like(raw)
+    step = 256
+    for y0 in range(0, raw.shape[0], step):
+        f = raw[y0 : y0 + step].astype(np.float32)
+        f *= inv
+        if raw.dtype == np.uint16:
+            f += 0.5
+            np.clip(f, 0, 65535, out=f)
+        out[y0 : y0 + step] = f.astype(raw.dtype)
+    return out

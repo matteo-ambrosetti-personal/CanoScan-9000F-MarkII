@@ -7,6 +7,7 @@ import { effectiveParams } from './planner.js';
 import { api, watchJob, desktop } from './api.js';
 import {
   presets, presetOrder, presetLabel, applyPreset, matchPreset, frameExport, FORMAT_NAMES, FORMAT_LABEL, FORMAT_EXT,
+  presetButtons, presetAvailable, unavailableNote, scannerLine, noteCapture, formatName,
 } from './quality.js';
 import { thumb } from './thumbs.js';
 
@@ -39,15 +40,16 @@ export function initExportPage() {
         <aside class="ex-settings">
           <section>
             <div class="title">Quality <span class="muted">${presetLabel(e.preset)}</span></div>
-            <div class="seg scope" id="ex-preset">${presetOrder().map((k) => `<button data-p="${k}" class="${e.preset === k ? 'on' : ''}">${presetLabel(k)}</button>`).join('')}</div>
+            ${presetButtons('ex-preset', e.preset)}
             <div class="muted">${e.preset === 'custom' ? 'Custom: your own values below.' : esc(presets()[e.preset]?.summary || '')}</div>
+            <div class="muted scanner-line" id="ex-scanner">${scannerLine()}</div>
             <div class="form">
               <label>Preview</label><select data-k="preview_dpi">${[75, 150, 300].map((d) => opt(d, e.preview_dpi, `${d} dpi`)).join('')}</select>
               <label title="Resolution of Rescan on the Adjust page">Rescan</label><select data-k="frame_preview_dpi">${ds.map((d) => opt(d, e.frame_preview_dpi, `${d} dpi`)).join('')}</select>
               <label title="Resolution the scanner reads. Higher than Saved = oversampling (cleaner)">Scan at</label><select data-k="scan_dpi">${ds.map((d) => opt(d, e.scan_dpi, `${d} dpi`)).join('')}</select>
               <label title="Scans of each frame averaged together">Passes</label><select data-k="passes">${[1, 2, 3, 4].map((n) => opt(n, e.passes, `${n}`)).join('')}</select>
               <label>Saved at</label><select data-k="dpi">${ds.map((d) => opt(d, e.dpi, `${d} dpi`)).join('')}</select>
-              <label>Format</label><select data-k="format">${Object.entries(FORMAT_NAMES).map(([k, t]) => opt(k, e.format, t)).join('')}</select>
+              <label>Format</label><select data-k="format">${Object.keys(FORMAT_NAMES).map((k) => opt(k, e.format, formatName(k, state.filmType === 'bw_negative'))).join('')}</select>
             </div>
             <div class="estimate" id="ex-estimate"></div>
           </section>
@@ -144,11 +146,11 @@ export function initExportPage() {
         <td><b>${frameLabel(series, index)}</b><div class="muted">${frame.rect.w} × ${frame.rect.h} mm</div></td>
         <td><select data-k="quality">
           <option value="default" ${q === 'default' ? 'selected' : ''}>Default (${presetLabel(state.export.preset)})</option>
-          ${presetOrder().map((k) => `<option value="${k}" ${q === k ? 'selected' : ''}>${presetLabel(k)}</option>`).join('')}
+          ${presetOrder().map((k) => `<option value="${k}" ${q === k ? 'selected' : ''} ${presetAvailable(k) ? '' : 'disabled'}>${presetLabel(k)}</option>`).join('')}
           <option value="custom" ${custom ? 'selected' : ''}>Custom</option>
         </select>${fx.scan_dpi > fx.dpi || fx.passes > 1 ? `<div class="muted">scan ${fx.scan_dpi}${fx.passes > 1 ? ` × ${fx.passes}` : ''}</div>` : ''}</td>
         <td><select data-k="dpi" ${custom ? '' : 'disabled'}>${ds.map((d) => opt(d, fx.dpi, `${d}`)).join('')}</select></td>
-        <td><select data-k="format" ${custom ? '' : 'disabled'}>${Object.entries(FORMAT_NAMES).map(([k, t]) => opt(k, fx.format, t)).join('')}</select></td>
+        <td><select data-k="format" ${custom ? '' : 'disabled'}>${Object.keys(FORMAT_NAMES).map((k) => opt(k, fx.format, formatName(k, isBW(frame)))).join('')}</select></td>
         <td><input type="text" data-k="name" value="${esc(frame.export.name || '')}" placeholder="pattern" spellcheck="false"><div class="mono fname"></div></td>
         <td class="st"></td>`;
       tr.addEventListener('click', (ev) => { if (!ev.target.closest('input, select')) select(series, frame); });
@@ -241,7 +243,8 @@ export function initExportPage() {
       if (id !== estSeq) return;
       const eff = state.config.effective_ppi;
       el.innerHTML = `
-        <div><b>${est.pixels[0]} × ${est.pixels[1]} px</b> (${est.megapixels} MP) · about ${est.file_mb} MB · scan about ${fmtTime(est.scan_seconds)} per frame</div>
+        <div><b>${est.pixels[0]} × ${est.pixels[1]} px</b> (${est.megapixels} MP) · about ${fmtMB(est.file_mb)} · scan ${est.scan_time_measured ? 'about' : 'roughly'} ${fmtTime(est.scan_seconds)} per frame${est.scan_time_measured ? '' : ' (a guess until the first real scan at this resolution)'}</div>
+        ${est.ram_warning ? `<div class="warn">Needs about ${est.ram_gb} GB of memory per frame, a lot for this ${est.machine_ram_gb} GB computer: close other apps, or use a lower quality.</div>` : est.ram_gb >= 1 ? `<div class="muted">Uses about ${est.ram_gb} GB of memory while processing each frame.</div>` : ''}
         <div>Print at full quality (300 ppi): <b>${est.print_cm_300[0]} × ${est.print_cm_300[1]} cm</b>; at 240 ppi ${est.print_cm_240[0]} × ${est.print_cm_240[1]} cm.</div>
         <div class="muted">The 9000F resolves about ${eff} ppi of real detail from film: this frame holds about ${est.detail_pixels[0]} × ${est.detail_pixels[1]} px of detail, sharp up to ${est.detail_print_cm_300[0]} × ${est.detail_print_cm_300[1]} cm at 300 ppi. Larger files enlarge more smoothly but don't add detail.</div>
         ${est.noise_reduction_factor > 1 ? `<div class="muted">Oversampling ${est.oversampling}× ${e.passes > 1 ? `and ${e.passes} passes ` : ''}reduce random noise about ${est.noise_reduction_factor}× before the negative is inverted.</div>` : ''}`;
@@ -252,7 +255,7 @@ export function initExportPage() {
     const s = selected();
     if (!s) return toast('Select a frame first.');
     const r = await dialog('Compare qualities', [
-      { name: 'q', label: `Export ${frameLabel(s.series, s.index)} at`, checks: presetOrder().map((k) => [k, presetLabel(k), k !== 'low']) },
+      { name: 'q', label: `Export ${frameLabel(s.series, s.index)} at`, checks: presetOrder().filter((k) => presetAvailable(k)).map((k) => [k, presetLabel(k), ['high', 'max', 'ultra'].includes(k)]) },
     ], 'Export', 'Each quality is saved as its own file, with the quality name at the end, so you can compare them side by side.');
     if (!r || !r.q.length) return;
     start(r.q.map((q) => ({ ...s, quality: q })), root.querySelector('#ex-compare'));
@@ -331,10 +334,14 @@ export function initExportPage() {
   // Per-row status from the running and earlier jobs (kept when the table is rebuilt).
   function drawStatus(job) {
     for (const it of job.items || []) {
+      if (it.status === 'done') noteCapture(it.bits);
       const fid = it.frame_id.split('~')[0];
       const files = (it.files || []).filter((f) => !f.endsWith('.json')).map((f) => f.split(/[\\/]/).pop());
       const mine = statusOf[fid]?.job === job.id ? statusOf[fid] : { job: job.id, items: {} };
-      mine.items[it.frame_id] = it.status === 'done' ? `✓ ${files.join(', ')}` : it.error ? `✗ ${it.error}` : it.status;
+      const fr = allFrames().find((x) => x.frame.id === fid)?.frame;
+      const depthTxt = it.bits ? (fr && isBW(fr) ? `, ${it.bits}-bit grey` : `, ${it.bits * 3}-bit colour`) : '';
+      const got = it.status === 'done' && it.dpi ? ` (${it.scan_dpi && it.scan_dpi !== it.dpi ? `${it.scan_dpi}→` : ''}${it.dpi} dpi${depthTxt})` : '';
+      mine.items[it.frame_id] = it.status === 'done' ? `✓ ${files.join(', ')}${got}` : it.error ? `✗ ${it.error}` : it.status;
       statusOf[fid] = mine;
     }
     paintStatus();
@@ -353,10 +360,13 @@ export function initExportPage() {
   on('thumbs', () => { if (state.page === 'export') rows(); });
   on('page', (p) => { if (p === 'export') render(); });
   on('caps', () => { if (state.page === 'export') render(); });
+  on('capture', () => { const el = root.querySelector('#ex-scanner'); if (el) el.innerHTML = scannerLine(); });
   on('quality', () => { if (state.page === 'export') render(); });
   window.addEventListener('negascan-desktop', () => { if (state.page === 'export') render(); });
 }
 
+function isBW(frame) { return frame.params?.film_type === 'bw_negative' || frame.params?.output === 'bw'; }
 function opt(v, cur, text) { return `<option value="${v}" ${String(v) === String(cur) ? 'selected' : ''}>${text}</option>`; }
 function fmtTime(s) { return s < 90 ? `${s} s` : `${Math.round(s / 60)} min`; }
+function fmtMB(mb) { return mb >= 1024 ? `${(mb / 1024).toFixed(1)} GB` : `${mb} MB`; }
 function esc(s) { return String(s ?? '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;'); }

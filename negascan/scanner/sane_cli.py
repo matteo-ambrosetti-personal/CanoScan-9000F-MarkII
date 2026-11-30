@@ -352,6 +352,8 @@ class SaneCliBackend:
             with tifffile.TiffFile(path) as tf:
                 img = tf.asarray()
                 dpi_x, dpi_y = _tiff_dpi(tf.pages[0], req.dpi)
+                bps = tf.pages[0].bitspersample
+                bits = int(bps[0] if isinstance(bps, tuple) else bps)
         finally:
             try:
                 os.unlink(path)
@@ -364,7 +366,10 @@ class SaneCliBackend:
         if req.progress:
             req.progress(1.0)
         img, swapped = fix_byte_order(to_uint16(img))
-        notes: dict = {"byte_swapped": True} if swapped else {}
+        # Bits per channel the scanner really delivered (16 = 48-bit colour).
+        notes: dict = {"bits": bits, "mode": cmd[cmd.index("--mode") + 1] if "--mode" in cmd else None}
+        if swapped:
+            notes["byte_swapped"] = True
         if abs(dpi_y - dpi_x) > 0.5:
             # Non-square pixels: resample rows so x and y share one resolution.
             img = _resample_rows(img, dpi_y, dpi_x)

@@ -76,6 +76,73 @@ def shift_image(img: np.ndarray, dy: float, dx: float) -> np.ndarray:
     )
 
 
+class PassAverager:
+    """Average passes one at a time, so only the running sum is kept in memory.
+
+    The first pass is the reference; later passes are aligned to a central
+    crop of it and added channel by channel (a 9600 dpi 35mm frame is
+    740 MB per pass, so no list of passes and no full float copy per pass).
+    """
+
+    def __init__(self):
+        self.acc: np.ndarray | None = None
+        self.ref_crop: np.ndarray | None = None
+        self.n = 0
+        self.dtype = np.uint16
+        self.shifts: list[tuple[float, float]] = []
+
+    def add(self, img: np.ndarray) -> None:
+        if self.acc is None:
+            self.dtype = img.dtype
+            self.acc = img.astype(np.float32)
+            self.ref_crop = _lum(_centre(img)).copy()
+            self.shifts.append((0.0, 0.0))
+            self.n = 1
+            return
+        h = min(self.acc.shape[0], img.shape[0])
+        w = min(self.acc.shape[1], img.shape[1])
+        if h < self.acc.shape[0] or w < self.acc.shape[1]:
+            self.acc = np.ascontiguousarray(self.acc[:h, :w])
+        img = img[:h, :w]
+        dy, dx = _shift_to(self.ref_crop, img, h, w)
+        if abs(dy) > 50 or abs(dx) > 50:  # not the same picture: don't smear it in
+            dy, dx = 0.0, 0.0
+        self.shifts.append((round(dy, 3), round(dx, 3)))
+        if img.ndim == 2:
+            self.acc += shift_image(img, dy, dx)
+        else:
+            for c in range(img.shape[2]):
+                self.acc[..., c] += shift_image(img[..., c], dy, dx)
+        self.n += 1
+
+    def result(self) -> np.ndarray:
+        assert self.acc is not None
+        acc = self.acc
+        acc /= self.n
+        if self.dtype == np.uint16:
+            acc += 0.5
+            np.clip(acc, 0, 65535, out=acc)
+            out = acc.astype(np.uint16)
+        else:
+            out = acc
+        self.acc = None
+        return out
+
+
+def _shift_to(ref_crop: np.ndarray, img: np.ndarray, h: int, w: int) -> tuple[float, float]:
+    """Shift of ``img`` against the reference's central crop (same crop window)."""
+    size = ref_crop.shape
+    # The reference crop was taken from the first pass's full size; take the
+    # same window from this pass (sizes may differ by a line or two).
+    sh, sw = size
+    y0, x0 = max(0, (h - sh) // 2), max(0, (w - sw) // 2)
+    crop = img[y0 : y0 + sh, x0 : x0 + sw]
+    if crop.shape[:2] != size:
+        crop = img[:sh, :sw]
+    a = ref_crop[: crop.shape[0], : crop.shape[1]]
+    return find_shift(a, crop)
+
+
 def align_and_average(images: list[np.ndarray]) -> tuple[np.ndarray, list[tuple[float, float]]]:
     """Average several scans of the same area after aligning them to the first."""
     if len(images) == 1:

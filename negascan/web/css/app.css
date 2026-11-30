@@ -340,3 +340,12 @@ table.ftable { border-collapse: collapse; width: 100%; font-size: 12px; }
 /* Checkbox labels: keep the box beside its text, let the text wrap. */
 label.row { flex-wrap: nowrap; align-items: flex-start; }
 label.row > input[type=checkbox] { flex: none; margin-top: 2px; }
+
+/* 0.6: six quality presets in a 3 x 2 grid; unavailable ones greyed out. */
+.seg.scope.presets { display: grid; grid-template-columns: repeat(3, 1fr); }
+.seg.scope.presets button { border-left: 0; }
+.seg.scope.presets button:not(:nth-child(3n + 1)) { border-left: 1px solid var(--line); }
+.seg.scope.presets button:nth-child(n + 4) { border-top: 1px solid var(--line); }
+.seg.scope.presets button:disabled { opacity: 0.4; cursor: not-allowed; }
+.scanner-line b { color: var(--text, #e8e8e8); font-weight: 600; }
+.estimate .warn { color: var(--err); }

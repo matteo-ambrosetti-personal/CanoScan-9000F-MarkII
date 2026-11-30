@@ -21,6 +21,7 @@ def main(argv: list[str] | None = None) -> None:
         )
         p.add_argument("--mock-holder", choices=["35mm", "120", "slides"], default="35mm")
         p.add_argument("--mock-delay", type=float, default=1.0, help="simulated seconds per scan")
+        p.add_argument("--mock-max-dpi", type=int, default=9600, help="highest film resolution the simulator offers")
         p.add_argument("--no-browser", action="store_true", help="do not open a browser window")
     sub.add_parser("doctor", help="check the scanner setup (SANE) and print device options")
     args = ap.parse_args(argv)
@@ -36,7 +37,8 @@ def main(argv: list[str] | None = None) -> None:
     from .app import create_app
     from .scanner import make_backend
 
-    backend = make_backend(args.backend, args.mock_holder, args.mock_delay, mock_realism=True)
+    backend = make_backend(args.backend, args.mock_holder, args.mock_delay, mock_realism=True,
+                           mock_max_dpi=args.mock_max_dpi)
     app = create_app(backend)
     url = f"http://{args.host}:{args.port}/"
     print(f"NegaScan running at {url}  (Ctrl+C to stop)")

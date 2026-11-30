@@ -171,7 +171,7 @@ def test_holder_profile_suggest_area_calibrate_and_noise_check(tmp_path, monkeyp
     dev = "mock:canoscan9000f"
     with TestClient(create_app(MultiBackend([mock]))) as c:
         cfg = c.get("/api/config").json()
-        assert cfg["presets"]["ultra"]["passes"] == 2
+        assert cfg["presets"]["extra"]["passes"] == 2 and cfg["presets"]["ultra"]["scan_dpi"] == 9600
         # Remembered settings: only known keys and plain values are kept.
         assert c.get("/api/prefs").json() == {}
         saved = c.put("/api/prefs", json={"output_dir": "/x/y", "preset": "ultra", "evil": 1, "dpi": {"a": 1}}).json()
