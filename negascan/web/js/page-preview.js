@@ -81,6 +81,9 @@ export function initPreviewPage(view) {
         </div>
         <div class="title sub">Calibration</div>
         <div class="mono" id="pv-cal-status">${calText()}</div>
+        <div class="muted">If the empty holder is too bright for the sensor, calibrate on the clear film between two frames instead: load a strip of negatives, press Preview, then:</div>
+        <button id="pv-cal-film" ${wins.length ? '' : 'disabled'} title="Uses the clear film between two frames in each window">Calibrate from the film…</button>
+        <div class="row hidden" id="pv-cal-progress"><div class="bar" style="flex:1"><div></div></div><button class="small" id="pv-cal-cancel">Cancel</button></div>
       </section>`;
     const $ = (s) => root.querySelector(s);
     $('#pv-holder').value = state.holderId;
@@ -101,6 +104,8 @@ export function initPreviewPage(view) {
     $('#pv-setup').addEventListener('click', setupHolder);
     $('#pv-setup-cancel').addEventListener('click', () => { if (root.dataset.setupJob) api.cancelJob(root.dataset.setupJob); });
     $('#pv-detect').addEventListener('click', detect);
+    $('#pv-cal-film').addEventListener('click', calibrateFromFilm);
+    $('#pv-cal-cancel').addEventListener('click', () => { if (root.dataset.calJob) api.cancelJob(root.dataset.calJob); });
     $('#pv-draw').addEventListener('click', () => { state.tool = state.tool === 'area' ? 'select' : 'area'; emit('tool'); render(); if (state.tool === 'area') toast('Drag a box around one film window of the holder.'); });
     $('#pv-clear').addEventListener('click', () => saveProfile({ windows: [], area: null }));
     for (const row of root.querySelectorAll('.wrow')) {
@@ -204,8 +209,7 @@ export function initPreviewPage(view) {
 
   async function setupHolder() {
     if (!state.device) return toast('No scanner selected.', true);
-    const used = [...new Set(presetOrder().map((k) => presets()[k].scan_dpi).concat([+state.export.scan_dpi]))]
-      .filter((d) => d <= maxDpi()).sort((a, b) => a - b);
+    const used = usedDpis();
     const r = await dialog(`Set up the ${holder()?.name || 'holder'}`, [
       { name: 'find', label: 'Holder', checks: [['windows', 'Find the film windows', true]] },
       { name: 'dpis', label: 'Calibrate at', checks: used.map((d) => [String(d), `${d} dpi`, d !== 9600]) },
@@ -223,15 +227,51 @@ export function initPreviewPage(view) {
         prog.querySelector('.bar > div').style.width = `${Math.round(j.progress * 100)}%`;
         msg.textContent = j.message || '';
       });
-      if (fin.status === 'error') { toast(fin.error, true); msg.textContent = ''; }
+      if (fin.status === 'error') {
+        // The windows may have been found before calibration failed.
+        state.holderProfiles = await api.get('/api/holders');
+        emit('holder-profile');
+        toast(fin.error, true);
+        msg.textContent = '';
+      }
       else if (fin.status === 'done') {
         state.holderProfiles = await api.get('/api/holders');
         emit('holder-profile');
         const n = fin.result?.windows?.length;
-        toast(`Holder set up${n ? `: ${n} film window${n === 1 ? '' : 's'}` : ''}${fin.result?.calibrated?.length ? ', calibrated' : ''}. Put your film in the holder and press Preview.`);
+        toast(`Holder set up${n ? `: ${n} film window${n === 1 ? '' : 's'}` : ''}${fin.result?.calibrated?.length ? ', calibrated' : ''}. Put your film in the holder and press Preview.${calNote(fin.result?.calibrated)}`);
       } else msg.textContent = 'Cancelled.';
     } catch (e) { toast(e.message, true); }
     finally { prog.classList.add('hidden'); await loadCal(); render(); }
+  }
+
+  function usedDpis() {
+    return [...new Set(presetOrder().map((k) => presets()[k].scan_dpi).concat([+state.export.scan_dpi]))]
+      .filter((d) => d <= maxDpi()).sort((a, b) => a - b);
+  }
+
+  function calNote(cal) {
+    const clipped = [...new Set((cal || []).flatMap((c) => c.clipped_channels || []))];
+    return clipped.length ? ` The ${clipped.join(' and ')} channel${clipped.length > 1 ? 's were' : ' was'} too bright to measure and ${clipped.length > 1 ? 'are' : 'is'} left uncorrected; Calibrate from the film can measure ${clipped.length > 1 ? 'them' : 'it'}.` : '';
+  }
+
+  async function calibrateFromFilm() {
+    if (!state.device) return toast('No scanner selected.', true);
+    if (!state.overview.available) return toast('Load a strip of negatives in the holder and press Preview first.');
+    if (state.filmType === 'slide') return toast('Slides have no clear film between frames: calibrate with a strip of negatives.', true);
+    const r = await dialog('Calibrate from the film', [
+      { name: 'dpis', label: 'Calibrate at', checks: usedDpis().map((d) => [String(d), `${d} dpi`, d !== 9600]) },
+    ], 'Calibrate', 'NegaScan scans a narrow strip across each film window, where the preview shows a gap between two frames, and measures the sensor columns on that clear film. Leave the film where it was for the preview. Any negative works; colour or black and white.');
+    if (!r || !r.dpis.length) return;
+    const prog = root.querySelector('#pv-cal-progress');
+    prog.classList.remove('hidden');
+    try {
+      const job = await api.post('/api/calibrate', { device: state.device, dpis: r.dpis.map(Number), from_film: true, holder_id: state.holderId, film_type: state.filmType });
+      root.dataset.calJob = job.id;
+      const fin = await watchJob(job.id, (j) => { prog.querySelector('.bar > div').style.width = `${Math.round(j.progress * 100)}%`; });
+      if (fin.status === 'error') toast(fin.error, true);
+      else if (fin.status === 'done') toast(`Calibrated on the film at ${fin.result.calibrated.map((c) => c.dpi).join(', ')} dpi.${calNote(fin.result.calibrated)}`);
+    } catch (e) { toast(e.message, true); }
+    finally { prog.classList.add('hidden'); await loadCal(); }
   }
 
   on('caps', () => { render(); loadCal(); });

@@ -125,11 +125,14 @@ class MockBackend:
         pass_noise: float = 0.0,
         column_pattern: float = 0.0,
         max_dpi: int = 9600,
+        lamp_level: float = 0.8,
     ):
         self.holder = holder
         # The film unit's top resolution (9600 like the real 9000F Mark II;
         # lower values simulate a driver that offers less).
         self.max_dpi = max_dpi
+        # Bare lamp through the empty holder (above 1.0 the sensor clips, like the real one can).
+        self.lamp_level = lamp_level
         self.delay = delay
         # Realism knobs (the app turns them on, tests set them explicitly):
         # random noise that differs on every pass, and a fixed per-column gain
@@ -202,7 +205,7 @@ class MockBackend:
             return cy, cx
 
         for win in windows:
-            img[sl(win.x, win.y, win.x + win.w, win.y + win.h)] = 0.8 if empty else LIGHT
+            img[sl(win.x, win.y, win.x + win.w, win.y + win.h)] = self.lamp_level if empty else LIGHT
         for m in mounts:
             img[sl(m.x, m.y, m.x + m.w, m.y + m.h)] = 0.02
         for st in strips:

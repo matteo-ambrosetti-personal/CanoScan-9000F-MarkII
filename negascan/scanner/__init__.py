@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import sys
 
-from .base import ScanCancelled, ScannerBackend, ScannerError, ScanRequest, ScanResult  # noqa: F401
+from .base import ScanCancelled, ScannerBackend, ScannerError, ScannerIOError, ScanRequest, ScanResult  # noqa: F401
 from .mock import MockBackend
 from .sane_cli import SaneCliBackend
 
@@ -40,8 +40,9 @@ class MultiBackend:
 
 
 def make_backend(kind: str = "auto", mock_holder: str = "35mm", mock_delay: float = 1.0, mock_realism: bool = False,
-                 mock_max_dpi: int = 9600):
+                 mock_max_dpi: int = 9600, mock_lamp_level: float = 0.8):
     mock = MockBackend(
+        lamp_level=mock_lamp_level,
         holder=mock_holder,
         delay=mock_delay,
         max_dpi=mock_max_dpi,

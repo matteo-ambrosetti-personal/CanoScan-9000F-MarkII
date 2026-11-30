@@ -6,6 +6,11 @@ Everything it needs is inside the app, including the scanner driver: no Homebrew
 2. Open NegaScan. The first time, macOS says it cannot check the app for malicious software, because it is not signed with a paid Apple Developer account. Click Done, then open System Settings > Privacy & Security, scroll down and click **Open Anyway** next to NegaScan. From then on it opens normally.
 3. Switch on the scanner and connect it by USB. If NegaScan does not find it, quit Image Capture and Canon IJ Scan Utility, which can hold on to it.
 
+## What's new in 0.7.1
+
+- **Stopping a scan no longer breaks the next ones**: NegaScan now stops a scan the way the driver expects and waits for the scanner to finish cancelling. It retries a scan that fails with "Error during device I/O", and an export stops after repeated I/O errors instead of failing every frame.
+- **Calibration when the lamp is too bright**: colour channels that the bare lamp clips are left out (and named) instead of failing. **Calibrate from the film…** (Preview page) measures the sensor on the clear film between two frames, with negatives loaded.
+
 ## What's new in 0.7
 
 - **Holder setup, once per holder**: with the empty holder in (no film) and the white cover out of the lid, NegaScan finds the holder's film windows (the two slits of the 35mm holder) and calibrates the scanner across them. This fixes calibration: the scanner stops film-unit scans without a holder, and the white cover blocks the light. Previews then scan only the windows.

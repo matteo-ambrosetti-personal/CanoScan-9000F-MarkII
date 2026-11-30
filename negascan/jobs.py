@@ -18,7 +18,7 @@ from .processing.analysis import crop_mm, resolve
 from .processing.pipeline import downsample, render
 from .processing.resample import resample
 from .processing.stack import PassAverager
-from .scanner import ScanCancelled, ScanRequest, ScanResult
+from .scanner import ScanCancelled, ScannerIOError, ScanRequest, ScanResult
 
 
 @dataclass
@@ -320,9 +320,98 @@ class JobManager:
     def calibrate(self, req: CalibrateRequest) -> Job:
         """Scan a strip of the lit film unit at each resolution and store the column gains."""
         def run(job: Job):
-            self._calibrate(job, req, 0.0, 1.0)
+            if req.from_film:
+                self._calibrate_from_film(job, req)
+            else:
+                self._calibrate(job, req, 0.0, 1.0)
 
         return self._submit("calibrate", run)
+
+    def _calibrate_from_film(self, job: Job, req: CalibrateRequest) -> list[dict]:
+        """Calibrate on the clear film between two frames, in each holder window.
+
+        Clear film base is even and much dimmer than the bare lamp, so it is
+        not clipped. A strip a few mm tall is scanned across each window at a
+        gap found on the preview; the rows of the gap itself are used.
+        """
+        from . import planner, store
+        from .holders import HOLDERS
+        from .processing.pipeline import LUMA, as_float_rgb
+
+        ov = self.ws.overview
+        if ov is None:
+            raise RuntimeError("Load a strip of film in the holder and press Preview first.")
+        windows = list(req.windows) or [Rect(**w) for w in store.holder_profiles().get(req.holder_id or "", {}).get("windows", [])]
+        if not windows:
+            raise RuntimeError("Set up the holder first, so NegaScan knows where its film windows are.")
+        if req.film_type == "slide":
+            raise RuntimeError("Slides have no clear film between frames: calibrate with negatives in the holder.")
+        h = next((x for x in HOLDERS if x["id"] == req.holder_id), HOLDERS[0])
+        bands = []
+        for w in windows:
+            pieces = planner.find_frames(w, ov.image, ov.area, ov.dpi, h["frame_w"], h["frame_h"], h["pitch"], True)
+            gaps = []
+            for pc in pieces:
+                for a, b in zip(pc, pc[1:]):
+                    if w.h >= w.w:
+                        gaps.append((a.y + a.h + b.y) / 2)
+                    else:
+                        gaps.append((a.x + a.w + b.x) / 2)
+            if not gaps:
+                continue
+            mid = w.cy if w.h >= w.w else w.cx
+            g = min(gaps, key=lambda v: abs(v - mid))
+            if w.h >= w.w:
+                bands.append((w, Rect(x=w.x, y=g - 2.5, w=w.w, h=5.0)))
+            else:
+                bands.append((w, Rect(x=g - 2.5, y=w.y, w=5.0, h=w.h)))
+        if not bands:
+            raise RuntimeError("No gaps between frames found in the preview. Load a strip with at least two frames.")
+        dpis = sorted(set(int(d) for d in req.dpis if d > 0))
+        caps = self.backend.capabilities(req.device)
+        source = req.source or caps.film_source
+        done = []
+        steps = len(dpis) * len(bands)
+        k = 0
+        for dpi in dpis:
+            parts, infos = [], []
+            for w, band in bands:
+                self._update(job, message=f"Calibrating at {dpi} dpi on the film ({k + 1}/{steps})", progress=k / steps)
+
+                def prog(x, k=k):
+                    self._update(job, progress=(k + x) / steps)
+
+                res = self._scan(job, req.device, band, dpi, True, 16, source, prog, purpose="calibration_film",
+                                 calibrate=False)
+                k += 1
+                img = res.image
+                # Rows of the gap: the brightest, even rows in the middle of the window.
+                f = as_float_rgb(img)
+                vertical = w.h >= w.w
+                c0, c1 = (int(img.shape[1] * 0.3), int(img.shape[1] * 0.7)) if vertical else (int(img.shape[0] * 0.3), int(img.shape[0] * 0.7))
+                prof = (f[:, c0:c1] @ LUMA).mean(axis=1) if vertical else (f[c0:c1] @ LUMA).mean(axis=0)
+                hi, lo = float(np.percentile(prof, 95)), float(np.percentile(prof, 10))
+                runs = planner._runs(prof >= lo + 0.85 * (hi - lo), bridge=2)
+                if not runs or hi - lo < 1e-3:
+                    raise RuntimeError("Could not find the clear film between two frames in the calibration scan.")
+                r0, r1 = max(runs, key=lambda r: r[1] - r[0])
+                pad = (r1 - r0) // 6
+                r0, r1 = r0 + pad, r1 - pad
+                if r1 - r0 < max(8, dpi / 25.4 * 0.3):
+                    raise RuntimeError("The gap between frames is too narrow to calibrate on at this resolution.")
+                gap = img[r0:r1] if vertical else np.swapaxes(img[:, r0:r1], 0, 1)
+                gains, info = calibration.build_gains(gap, trim_rows=False)
+                if not info["channels"]:
+                    raise RuntimeError("The film between frames is clipped too: is there film in the holder?")
+                parts.append((res.area.x if vertical else res.area.y, gains))
+                infos.append(info)
+            x0, gains = calibration.stitch(parts, dpi)
+            info = {"level": float(np.mean([i["level"] for i in infos])), "channels": infos[0]["channels"],
+                    "clipped_channels": sorted({c for i in infos for c in i["clipped_channels"]}), "from_film": True}
+            calibration.save(req.device, dpi, x0, gains, info)
+            done.append({"dpi": dpi, **info})
+        self._update(job, result={**job.result, "calibrated": done})
+        return done
 
     @staticmethod
     def calibration_strip(req: CalibrateRequest, dpi: int) -> Rect:
@@ -351,19 +440,22 @@ class JobManager:
             area = self.calibration_strip(req, dpi)
             res = self._scan(job, req.device, area, dpi, True, 16, source, prog, purpose="calibration")
             gains, info = calibration.build_gains(res.image)
-            if info["lit_fraction"] < 0.05 or info["level"] < 0.05:
+            if info["lit_fraction"] < 0.05 or info["bright_level"] < 0.05:
                 raise RuntimeError(
                     "No light reaches the glass. Take the white cover (document mat) out of the lid, put the "
                     "empty film holder in, close the lid and try again."
+                )
+            if not info["channels"]:
+                raise RuntimeError(
+                    "The lamp through the empty holder is brighter than the sensor can measure (clipped in "
+                    f"{', '.join(info['clipped_channels']) or 'every colour'}), so the columns can't be compared. "
+                    "Calibrate on film instead: load a strip of film, press Preview, then Calibrate from the film."
                 )
             if info["level"] < 0.2 or info["lit_fraction"] < 0.2:
                 raise RuntimeError(
                     "Too little of the film unit is lit for calibration. Put the empty film holder in (no film "
                     "in its windows), take the white cover out of the lid, close the lid and try again."
                 )
-            if info["clipped_fraction"] > 0.01:
-                raise RuntimeError("The lit film unit is too bright for the sensor at this setting (clipped), "
-                                   "so it cannot be used for calibration.")
             calibration.save(req.device, res.dpi, res.area.x, gains, info)
             done.append({"dpi": res.dpi, **info})
         self._update(job, result={**job.result, "calibrated": done})
@@ -413,9 +505,19 @@ class JobManager:
             out_dir.mkdir(parents=True, exist_ok=True)
             check_disk_space(req, out_dir)
             n = len(req.frames)
+            io_failures = 0
             for i, fr in enumerate(req.frames):
                 if job.cancel.is_set():
                     break
+                if io_failures >= 2:
+                    # The scanner stopped answering: don't fail every remaining frame in a row.
+                    for it in job.items[i:]:
+                        it["status"] = "skipped"
+                        it["error"] = "not scanned: the scanner stopped responding"
+                    raise RuntimeError(
+                        "The scanner stopped responding (device I/O errors), so the export was stopped. Switch the "
+                        "scanner off and on, wait until it is quiet, then export the remaining frames again."
+                    )
                 item = job.items[i]
                 item["status"] = "scanning"
                 self._update(job, message=f"Scanning {fr.label} ({i + 1}/{n})", progress=i / n)
@@ -513,9 +615,14 @@ class JobManager:
                     item["scan_dpi"] = res.notes.get("scanned_dpi", res.dpi)
                     item["bits"] = res.notes.get("bits")
                     item["status"] = "done"
+                    io_failures = 0
                 except ScanCancelled:
                     item["status"] = "cancelled"
                     raise
+                except ScannerIOError as e:
+                    io_failures += 1
+                    item["status"] = "error"
+                    item["error"] = str(e)
                 except Exception as e:  # noqa: BLE001
                     traceback.print_exc()
                     item["status"] = "error"

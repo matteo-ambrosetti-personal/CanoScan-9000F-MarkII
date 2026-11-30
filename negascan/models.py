@@ -208,6 +208,9 @@ class CalibrateRequest(BaseModel):
     y: float = 20.0
     h: Optional[float] = None  # strip height; by default shorter at high resolutions
     windows: list[Rect] = []  # the holder's openings: the strip is placed across them
+    from_film: bool = False  # measure on the clear film between two frames (film loaded, preview done)
+    holder_id: Optional[str] = None
+    film_type: str = "color_negative"
 
 
 class HolderSetupRequest(BaseModel):

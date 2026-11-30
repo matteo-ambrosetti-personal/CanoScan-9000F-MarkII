@@ -20,6 +20,10 @@ class ScannerError(Exception):
     pass
 
 
+class ScannerIOError(ScannerError):
+    """The scanner stopped answering (USB I/O error, busy): usually right after a stopped scan."""
+
+
 @dataclass
 class ScanRequest:
     device: str

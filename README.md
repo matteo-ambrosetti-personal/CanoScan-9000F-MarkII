@@ -124,6 +124,7 @@ Useful options:
 | `--backend mock` | Only the simulator (no scanner needed) |
 | `--mock-holder 35mm\|120\|slides` | Which holder the simulator shows |
 | `--mock-max-dpi 4800` | Highest film resolution the simulator offers (default 9600) |
+| `--mock-lamp-level 1.3` | Bare lamp level through the empty holder; above 1 the simulated sensor clips |
 | `--port 8765` | Port to listen on |
 | `--no-browser` | Do not open a browser window |
 
@@ -210,6 +211,11 @@ Everything here is stored with the frame and applied to the full-resolution raw 
   **Compare qualities…** exports the selected frame once per chosen preset, with the quality in
   the file name.
 
+If a scan is stopped, NegaScan lets the scanner finish cancelling (the carriage goes back)
+before the next one, and retries a scan that fails with a device I/O error; if the scanner
+keeps failing, an export stops instead of failing every frame. Switching the scanner off and
+on clears it.
+
 If something looks wrong with a real scanner, **Session → Save diagnostics…** writes a zip to the
 Desktop with the scanner report and a sample of the raw data.
 
@@ -277,6 +283,12 @@ windows at each chosen resolution, stores one gain per sensor column where the l
 through (the holder plastic between the windows is left alone) and applies it to every film
 scan at that resolution (or the nearest one). Calibrate again if you move the scanner or after
 a long time.
+
+In film mode the bare lamp can be brighter than the sensor's range; a colour channel that
+clips cannot be measured and is left uncorrected (NegaScan says which). Then use **Calibrate
+from the film…**: load a strip of negatives, press Preview, and NegaScan measures the columns
+on the clear film between two frames in each window, which is even and much dimmer than the
+lamp.
 
 **Noise check** (Adjust page) measures the flattest parts of the frame and reports which kind of
 noise it has and what to change.

@@ -11,16 +11,18 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import signal
 import subprocess
 import tempfile
 import threading
+import time
 from dataclasses import dataclass, field
 from typing import Optional
 
 import numpy as np
 
 from ..models import Capabilities, Device, Rect, SourceInfo
-from .base import ScanCancelled, ScanRequest, ScanResult, ScannerError, fix_byte_order, to_uint16
+from .base import ScanCancelled, ScanRequest, ScanResult, ScannerError, ScannerIOError, fix_byte_order, to_uint16
 
 STANDARD_DPI = [75, 100, 150, 200, 300, 400, 600, 800, 1200, 1600, 2400, 3200, 4800, 9600]
 _OPT_RE = re.compile(r"^\s+(-{1,2}[A-Za-z][\w-]*)(\[=\((.*?)\)\])?\s*(.*?)\s*\[([^\[\]]*)\]\s*$")
@@ -257,6 +259,26 @@ class SaneCliBackend:
         self._cache[device] = _DeviceInfo(caps=caps, geometry_unit=unit or "mm")
         return caps
 
+    def _stop(self, proc: subprocess.Popen) -> None:
+        """Stop a running scan the way Ctrl+C does, so the driver cancels it properly.
+
+        scanimage cancels on the first SIGINT and lets the scanner bring its
+        carriage back; killing it in the middle of a USB transfer leaves the
+        9000F confused (the next scans fail with I/O errors). So wait for it.
+        """
+        try:
+            proc.send_signal(signal.SIGINT)
+            proc.wait(90)
+        except subprocess.TimeoutExpired:
+            proc.terminate()
+            try:
+                proc.wait(15)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(5)
+        finally:
+            self._settle_until = time.time() + self.SETTLE_AFTER_STOP
+
     def build_command(self, req: ScanRequest, caps: Capabilities, unit: str = "mm") -> list[str]:
         exe = self._require()
         source = req.source or caps.film_source
@@ -302,11 +324,36 @@ class SaneCliBackend:
         ]
         return args
 
-    def scan(self, req: ScanRequest) -> ScanResult:
-        import tifffile
+    # After a stopped or failed scan the 9000F needs a moment (the carriage
+    # goes back, the lamp settles) before it accepts the next one.
+    SETTLE_AFTER_STOP = 8.0
+    IO_RETRY_WAITS = (5.0, 15.0)
 
+    def _wait(self, req: ScanRequest, seconds: float) -> None:
+        if seconds > 0 and req.cancel.wait(seconds):
+            raise ScanCancelled()
+
+    def scan(self, req: ScanRequest) -> ScanResult:
         caps = self.capabilities(req.device)
         info = self._cache[req.device]
+        self._wait(req, getattr(self, "_settle_until", 0.0) - time.time())
+        for attempt in range(len(self.IO_RETRY_WAITS) + 1):
+            try:
+                return self._scan_once(req, caps, info)
+            except ScannerIOError as e:
+                self._settle_until = time.time() + self.SETTLE_AFTER_STOP
+                if attempt >= len(self.IO_RETRY_WAITS) or req.cancel.is_set():
+                    raise ScannerIOError(
+                        "The scanner is not responding (device I/O error), even after waiting and trying again. "
+                        "This usually follows a scan that was stopped: wait until the scanner is quiet, or switch "
+                        f"it off and on again, then retry. (scanimage: {e})"
+                    ) from e
+                self._wait(req, self.IO_RETRY_WAITS[attempt])
+        raise AssertionError("unreachable")
+
+    def _scan_once(self, req: ScanRequest, caps: Capabilities, info: "_DeviceInfo") -> ScanResult:
+        import tifffile
+
         cmd = self.build_command(req, caps, info.geometry_unit)
         fd, path = tempfile.mkstemp(suffix=".tif", prefix="negascan_")
         os.close(fd)
@@ -340,15 +387,13 @@ class SaneCliBackend:
                 t.start()
                 while proc.poll() is None:
                     if req.cancel.wait(0.2):
-                        proc.terminate()
-                        try:
-                            proc.wait(10)
-                        except subprocess.TimeoutExpired:
-                            proc.kill()
+                        self._stop(proc)
                         raise ScanCancelled()
                 t.join(2)
             if proc.returncode != 0:
                 tail = " | ".join(stderr_tail[-5:])
+                if IO_ERROR_RE.search(tail):
+                    raise ScannerIOError(tail)
                 if re.search(r"cancel", tail, re.I) and not req.cancel.is_set():
                     raise ScannerError(
                         "The scanner stopped the film scan. It does this when the film holder is not in place: "
@@ -389,6 +434,9 @@ class SaneCliBackend:
             x0, y0 = max(0.0, min(a.x, src_area.w)), max(0.0, min(a.y, src_area.h))
             a = Rect(x=x0, y=y0, w=max(0.1, min(a.x + a.w, src_area.w) - x0), h=max(0.1, min(a.y + a.h, src_area.h) - y0))
         return ScanResult(image=img, dpi=int(round(dpi_x)), area=a, notes=notes)
+
+
+IO_ERROR_RE = re.compile(r"Error during device I/O|Device busy|device is busy", re.I)
 
 
 def _tiff_dpi(page, requested: int) -> tuple[float, float]:

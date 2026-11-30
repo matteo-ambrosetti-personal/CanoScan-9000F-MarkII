@@ -32,18 +32,26 @@ def _key(device: str) -> str:
     return re.sub(r"[^\w]+", "_", device)
 
 
-def build_gains(raw: np.ndarray) -> tuple[np.ndarray, dict]:
-    """Per-column, per-channel gain from a scan of the lit film unit.
+CHANNELS = ("red", "green", "blue")
 
-    The strip may cross the holder's plastic (the empty holder is in place,
-    as for film): columns that are not fully lit get a gain of 1, so they are
-    left as they are; only the lit columns, where film sits, are corrected.
+
+def build_gains(raw: np.ndarray, trim_rows: bool = True) -> tuple[np.ndarray, dict]:
+    """Per-column, per-channel gain from a scan of an evenly lit strip.
+
+    The strip may be the lamp through the empty holder or clear film between
+    two frames. Columns that are not evenly lit (holder plastic, the shaded
+    edge of a slit, sprocket holes, bare lamp beside the film) get a gain of 1,
+    so they are left as they are. A colour channel that the sensor clips
+    (the bare lamp is often brighter than the sensor's range in film mode)
+    cannot be measured and is left uncorrected; ``info`` says which.
     """
     f = raw.astype(np.float32)
     if f.ndim == 2:
         f = f[..., None]
     h = f.shape[0]
-    core = f[h // 10 : h - h // 10] if h >= 10 else f
+    core = f[h // 10 : h - h // 10] if trim_rows and h >= 10 else f
+    top = 65535.0 if raw.dtype == np.uint16 else 1.0
+    clip_frac = (core >= top * 0.995).mean(axis=0)  # (W, C)
     # Trimmed mean per column: robust to dust on the glass, less noisy than a median.
     srt = np.sort(core, axis=0)
     n = srt.shape[0]
@@ -52,21 +60,48 @@ def build_gains(raw: np.ndarray) -> tuple[np.ndarray, dict]:
     full = float(lev.max()) if lev.size else 0.0
     bright = lev > 0.3 * full if full > 0 else np.zeros_like(lev, bool)
     ref = float(np.median(lev[bright])) if bright.any() else 0.0
-    # Fully lit columns only: the shaded edges of a slit are left alone too.
-    lit = lev > 0.8 * ref if ref > 0 else np.zeros_like(lev, bool)
-    med = np.median(cols[lit], axis=0) if lit.any() else np.ones(cols.shape[1], np.float32)
+    # Evenly lit columns only: not plastic or a shaded edge (too dark), not a
+    # sprocket hole or bare lamp next to the film (much brighter).
+    lit = (lev > 0.8 * ref) & (lev < 1.25 * ref) if ref > 0 else np.zeros_like(lev, bool)
     gains = np.ones_like(cols)
-    gains[lit] = cols[lit] / np.maximum(med, 1e-6)
-    top = 65535.0 if raw.dtype == np.uint16 else 1.0
-    clipped = float((core[:, lit] >= top * 0.995).mean()) if lit.any() else 0.0
+    ok, clipped, levels = [], [], []
+    nch = cols.shape[1]
+    for c in range(nch):
+        valid = lit & (clip_frac[:, c] < 0.002)
+        name = CHANNELS[c] if nch == 3 else "grey"
+        if lit.any() and clip_frac[lit, c].mean() > 0.01:
+            clipped.append(name)
+        if valid.sum() < max(8, 0.5 * lit.sum()):
+            continue
+        med = float(np.median(cols[valid, c]))
+        gains[valid, c] = cols[valid, c] / max(med, 1e-6)
+        ok.append(name)
+        levels.append(med / top)
     info = {
-        "clipped_fraction": round(clipped, 4),
-        "level": float(med.mean() / top) if lit.any() else 0.0,
-        "lit_fraction": round(float(lit.mean()), 4),
-        "blocked_fraction": round(float(1 - lit.mean()), 4),
+        "level": round(float(np.mean(levels)), 4) if levels else 0.0,
+        "lit_fraction": round(float(lit.mean()), 4) if lit.size else 0.0,
+        "blocked_fraction": round(float(1 - lit.mean()), 4) if lit.size else 1.0,
+        "clipped_fraction": round(float(clip_frac[lit].mean()), 4) if lit.any() else 0.0,
+        "channels": ok,
+        "clipped_channels": clipped,
+        "bright_level": round(full / top, 4),
         "spread": round(float(np.std(gains[lit])) if lit.any() else 0.0, 5),
     }
     return np.clip(gains, GAIN_MIN, GAIN_MAX).astype(np.float32), info
+
+
+def stitch(parts: list[tuple[float, np.ndarray]], dpi: int) -> tuple[float, np.ndarray]:
+    """Join gains measured on separate strips (one per holder window) into one row of columns."""
+    s = dpi / 25.4
+    x0 = min(x for x, _ in parts)
+    x1 = max(x + g.shape[0] / s for x, g in parts)
+    nch = parts[0][1].shape[1]
+    out = np.ones((int(round((x1 - x0) * s)) + 1, nch), np.float32)
+    for x, g in parts:
+        i = int(round((x - x0) * s))
+        n = min(g.shape[0], out.shape[0] - i)
+        out[i : i + n] = g[:n]
+    return x0, out
 
 
 def save(device: str, dpi: int, x0_mm: float, gains: np.ndarray, info: dict) -> Path:
