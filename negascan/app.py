@@ -37,6 +37,7 @@ from .processing.analysis import (
     VALID_MIN,
     crop_mm,
     detect_windows,
+    holder_windows,
     film_base_from_gaps,
     median_color,
     plausible_base,
@@ -186,12 +187,13 @@ def create_app(backend) -> FastAPI:
         return suggest_film_area(ov.image, ov.area, ov.dpi).model_dump()
 
     @app.get("/api/preview/detect-windows")
-    def detect_windows_ep():
+    def detect_windows_ep(holder_id: str = ""):
         """The holder's openings in the last preview (best with an empty holder)."""
         ov = ws.overview
         if ov is None:
             raise HTTPException(409, "Run a preview first")
-        return {"windows": [w.model_dump() for w in detect_windows(ov.image, ov.area, ov.dpi)]}
+        found = holder_windows(detect_windows(ov.image, ov.area, ov.dpi), holder_id)
+        return {"windows": [w.model_dump() for w in found]}
 
     # -- calibration ------------------------------------------------------
     @app.post("/api/calibrate")

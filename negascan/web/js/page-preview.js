@@ -19,7 +19,21 @@ export function initPreviewPage(view) {
   const root = document.getElementById('side-preview');
   let calStatus = [];
 
+  // The 35mm holder has two film slits: an older setup may have saved a
+  // third opening (e.g. its calibration slots). Keep the two slits.
+  function pruneWindows() {
+    const wins = holderProfile().windows || [];
+    if (state.holderId !== '35mm' || wins.length <= 2 || pruning) return;
+    const slits = wins.filter((w) => Math.max(w.w, w.h) >= 3 * Math.min(w.w, w.h))
+      .sort((a, b) => b.w * b.h - a.w * a.h).slice(0, 2).sort((a, b) => a.x - b.x || a.y - b.y);
+    if (slits.length < 2) return;
+    pruning = true;
+    saveProfile({ windows: slits }).then(() => { pruning = false; toast('Kept the two film slits of the 35mm holder; the other window is not used.'); });
+  }
+  let pruning = false;
+
   function render() {
+    pruneWindows();
     const prof = holderProfile();
     const wins = prof.windows || [];
     const crop = wins.length ? windowsBox(wins) : prof.area;
@@ -161,7 +175,7 @@ export function initPreviewPage(view) {
   async function detect() {
     if (!state.overview.available) return toast('Run a preview of the whole holder first (untick "Only the film windows").');
     try {
-      const { windows } = await api.get('/api/preview/detect-windows');
+      const { windows } = await api.get(`/api/preview/detect-windows?holder_id=${encodeURIComponent(state.holderId)}`);
       if (!windows.length) return toast('No film windows found in this preview. Try Set up holder with the empty holder in.', true);
       await saveProfile({ windows });
       toast(`Found ${windows.length} film window${windows.length === 1 ? '' : 's'}. Adjust them below if needed.`);

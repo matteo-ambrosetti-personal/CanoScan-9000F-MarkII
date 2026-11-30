@@ -56,6 +56,7 @@ export function initSelectPage(view) {
         </div>
         ${adding ? `<div class="hint-live">${hintText()}</div>` : ''}
         ${holderProfile().windows?.length ? `<div class="row"><button id="sl-find" title="Find the frames on the film in each of the holder's windows, from the gaps between the pictures">Find frames in the windows</button></div>` : ''}
+        ${stripChooser()}
       </section>
       <section class="tree">
         <div class="title">R${esc(state.roll)} · ${state.series.length} segment${state.series.length === 1 ? '' : 's'}
@@ -76,6 +77,9 @@ export function initSelectPage(view) {
     });
     $('#sl-done')?.addEventListener('click', () => setTool('select'));
     $('#sl-find')?.addEventListener('click', findFrames);
+    for (const b of root.querySelectorAll('#sl-focus [data-w]')) {
+      b.addEventListener('click', () => { state.windowFocus = b.dataset.w === 'all' ? 'all' : +b.dataset.w; render(); emit('geometry'); });
+    }
     $('#sl-fold')?.addEventListener('click', () => {
       const fold = !state.series.every((s) => s.collapsed);
       for (const s of state.series) s.collapsed = fold;
@@ -84,6 +88,23 @@ export function initSelectPage(view) {
     $('#sl-newseg')?.addEventListener('click', () => { state.addingTo = null; emit('tool'); toast('The next frame starts a new segment.'); });
     const selRow = root.querySelector('.frow.sel');
     if (selRow && root.dataset.scrollTo === selRow.dataset.id) selRow.scrollIntoView({ block: 'nearest' });
+  }
+
+  // 35mm holder: show one film slit at a time (or both), magnified.
+  function stripChooser() {
+    const wins = holderProfile().windows || [];
+    if (state.holderId !== '35mm' || wins.length < 2) return '';
+    const f = state.windowFocus ?? 0;
+    const opts = [[0, 'Window 1'], [1, 'Window 2'], ['all', 'Both']];
+    return `<div class="title sub">Show</div><div class="seg scope" id="sl-focus">${opts.map(([v, t]) => `<button data-w="${v}" class="${String(f) === String(v) ? 'on' : ''}">${t}</button>`).join('')}</div>`;
+  }
+
+  // The window (film slit) a frame lies in, for the 35mm holder.
+  function windowOf(frame) {
+    const wins = holderProfile().windows || [];
+    const x = frame.rect.x + frame.rect.w / 2, y = frame.rect.y + frame.rect.h / 2;
+    const i = wins.findIndex((w) => x >= w.x && x <= w.x + w.w && y >= w.y && y <= w.y + w.h);
+    return i >= 0 && i < 2 ? i : null;
   }
 
   function hintText() {
@@ -301,6 +322,11 @@ export function initSelectPage(view) {
   on('selection', () => {
     const s = selected();
     if (s?.series.collapsed) s.series.collapsed = false; // show the frame picked on the canvas
+    if (s && state.windowFocus !== 'all') {
+      // Picked in the list or the filmstrip: show the slit it is in.
+      const i = windowOf(s.frame);
+      if (i !== null && i !== (state.windowFocus ?? 0)) state.windowFocus = i;
+    }
     root.dataset.scrollTo = state.sel?.frameId || '';
     render();
   });

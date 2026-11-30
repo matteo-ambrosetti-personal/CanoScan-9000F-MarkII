@@ -38,8 +38,8 @@ export class CanvasView {
     canvas.addEventListener('dblclick', (e) => {
       if (state.tool !== 'select') return;
       const p = this.toMM(e);
-      const hit = hitFrame(state.series, p.x, p.y);
-      if (hit) { select(hit.series, hit.frame); emit('goto', 'adjust'); } else this.fit();
+      const hit = p.outside ? null : hitFrame(state.series, p.x, p.y);
+      if (hit && this.shown(hit.frame.rect)) { select(hit.series, hit.frame); emit('goto', 'adjust'); } else this.fit();
     });
     canvas.addEventListener('contextmenu', (e) => e.preventDefault());
     for (const evt of ['change', 'selection', 'tool', 'geometry', 'holder-profile']) on(evt, () => this.draw());
@@ -68,14 +68,69 @@ export class CanvasView {
     }
   }
 
-  toScreen(x, y) {
-    const [u, v] = this.rot(x, y);
-    return [this.ox + u * this.scale, this.oy + v * this.scale];
+  // -- panels ---------------------------------------------------------------
+  // The view shows one or more parts of the scan ("panels") with a shared
+  // scale and rotation. Normally one panel holds the whole scanned area; for
+  // the 35mm holder the two film slits are stacked one above the other
+  // without the plastic between them (Preview), or one slit is shown alone
+  // (Select). Each panel has a source rect in mm and a shift (in rotated mm)
+  // that places it on screen.
+  layoutPanels() {
+    const p = holderProfile();
+    const wins = p.windows || [];
+    const strips = state.holderId === '35mm' && wins.length >= 2 && state.tool !== 'area';
+    let show = null;
+    if (strips && state.page === 'preview') show = wins.slice(0, 2);
+    else if (strips && state.page === 'select') {
+      const f = state.windowFocus ?? 0;
+      show = f === 'all' ? wins.slice(0, 2) : [wins[Math.min(+f, wins.length - 1)]];
+    }
+    if (!show) return [{ src: this.baseArea(), su: 0, sv: 0, label: null }];
+    const GAP = 6; // mm between stacked windows (room for the label)
+    const boxes = show.map((w) => {
+      const pts = [[w.x, w.y], [w.x + w.w, w.y + w.h]].map(([x, y]) => this.rot(x, y));
+      return { u0: Math.min(pts[0][0], pts[1][0]), v0: Math.min(pts[0][1], pts[1][1]), vh: Math.abs(pts[1][1] - pts[0][1]) };
+    });
+    const U0 = Math.min(...boxes.map((b) => b.u0));
+    let V = boxes[0].v0;
+    return show.map((w, i) => {
+      const b = boxes[i];
+      const panel = { src: w, su: U0 - b.u0, sv: V - b.v0, label: `Window ${wins.indexOf(w) + 1}` };
+      V += b.vh + GAP;
+      return panel;
+    });
   }
 
+  baseArea() {
+    const p = holderProfile();
+    return state.overview.available ? state.overview.area : (windowsBox(p.windows) || p.area || filmArea());
+  }
+
+  panelFor(x, y) {
+    const ps = this.panels || [{ src: this.baseArea(), su: 0, sv: 0 }];
+    if (ps.length === 1) return ps[0];
+    let best = ps[0], bd = Infinity;
+    for (const p of ps) {
+      const r = p.src;
+      const dx = Math.max(r.x - x, 0, x - (r.x + r.w));
+      const dy = Math.max(r.y - y, 0, y - (r.y + r.h));
+      const d = dx * dx + dy * dy;
+      if (d < bd) { bd = d; best = p; }
+    }
+    return best;
+  }
+
+  toScreenIn(p, x, y) {
+    const [u, v] = this.rot(x, y);
+    return [this.ox + (u + p.su) * this.scale, this.oy + (v + p.sv) * this.scale];
+  }
+
+  toScreen(x, y) { return this.toScreenIn(this.panelFor(x, y), x, y); }
+
   rectToScreen(r) {
-    const [ax, ay] = this.toScreen(r.x, r.y);
-    const [bx, by] = this.toScreen(r.x + r.w, r.y + r.h);
+    const p = this.panelFor(r.x + r.w / 2, r.y + r.h / 2);
+    const [ax, ay] = this.toScreenIn(p, r.x, r.y);
+    const [bx, by] = this.toScreenIn(p, r.x + r.w, r.y + r.h);
     return [Math.min(ax, bx), Math.min(ay, by), Math.abs(bx - ax), Math.abs(by - ay)];
   }
 
@@ -83,8 +138,36 @@ export class CanvasView {
     const r = this.canvas.getBoundingClientRect();
     const sx = e.clientX - r.left;
     const sy = e.clientY - r.top;
-    const [x, y] = this.unrot((sx - this.ox) / this.scale, (sy - this.oy) / this.scale);
-    return { x, y, sx, sy };
+    const ps = this.panels || [{ src: this.baseArea(), su: 0, sv: 0 }];
+    let best = ps[0], bd = Infinity;
+    for (const p of ps) {
+      const [x0, y0, w, h] = this.rectToScreenIn(p, p.src);
+      const dx = Math.max(x0 - sx, 0, sx - (x0 + w));
+      const dy = Math.max(y0 - sy, 0, sy - (y0 + h));
+      if (dx * dx + dy * dy < bd) { bd = dx * dx + dy * dy; best = p; }
+    }
+    const [x, y] = this.unrot((sx - this.ox) / this.scale - best.su, (sy - this.oy) / this.scale - best.sv);
+    return { x, y, sx, sy, outside: !!best.label && bd > 4 };
+  }
+
+  // In the window views only frames inside a shown window are drawn and clickable.
+  shown(rect) {
+    const ps = this.panels;
+    if (!ps?.[0]?.label) return true;
+    const x = rect.x + rect.w / 2, y = rect.y + rect.h / 2;
+    return ps.some(({ src: r }) => x >= r.x - 1 && x <= r.x + r.w + 1 && y >= r.y - 1 && y <= r.y + r.h + 1);
+  }
+
+  rectToScreenIn(p, r) {
+    const [ax, ay] = this.toScreenIn(p, r.x, r.y);
+    const [bx, by] = this.toScreenIn(p, r.x + r.w, r.y + r.h);
+    return [Math.min(ax, bx), Math.min(ay, by), Math.abs(bx - ax), Math.abs(by - ay)];
+  }
+
+  layoutKey() {
+    const p = holderProfile();
+    return JSON.stringify([state.page, state.holderId, state.tool === 'area', state.windowFocus ?? 0, p.windows, this.rotation,
+      state.overview.available ? state.overview.area : null]);
   }
 
   // Screen direction (e.g. an arrow key) as a movement in millimetres.
@@ -107,27 +190,36 @@ export class CanvasView {
     this.draw();
   }
 
-  viewArea() {
-    const p = holderProfile();
-    return state.overview.available ? state.overview.area : (windowsBox(p.windows) || p.area || filmArea());
-  }
+  viewArea() { return this.baseArea(); }
 
   fit() {
-    const area = this.viewArea();
+    this.fitNow();
+    this.draw();
+  }
+
+  // Scale and centre so all panels fill the canvas.
+  fitNow() {
+    this.panels = this.layoutPanels();
+    this._layoutKey = this.layoutKey();
     const w = this.canvas.width / (this.dpr || 1);
     const h = this.canvas.height / (this.dpr || 1);
     if (w < 10 || h < 10) return;
-    const pts = [[area.x, area.y], [area.x + area.w, area.y + area.h]].map(([x, y]) => this.rot(x, y));
-    const u0 = Math.min(pts[0][0], pts[1][0]);
-    const v0 = Math.min(pts[0][1], pts[1][1]);
-    const uw = Math.abs(pts[1][0] - pts[0][0]);
-    const vh = Math.abs(pts[1][1] - pts[0][1]);
-    this.scale = Math.min((w - 30) / uw, (h - 30) / vh);
+    let u0 = Infinity, v0 = Infinity, u1 = -Infinity, v1 = -Infinity;
+    for (const p of this.panels) {
+      const a = p.src;
+      for (const [x, y] of [[a.x, a.y], [a.x + a.w, a.y + a.h]]) {
+        const [u, v] = this.rot(x, y);
+        u0 = Math.min(u0, u + p.su); u1 = Math.max(u1, u + p.su);
+        v0 = Math.min(v0, v + p.sv); v1 = Math.max(v1, v + p.sv);
+      }
+    }
+    const top = this.panels.length > 1 || this.panels[0].label ? 18 : 0; // room for the first label
+    const uw = u1 - u0, vh = v1 - v0;
+    this.scale = Math.min((w - 30) / uw, (h - 30 - top) / vh);
     this.ox = (w - uw * this.scale) / 2 - u0 * this.scale;
-    this.oy = (h - vh * this.scale) / 2 - v0 * this.scale;
+    this.oy = (h - vh * this.scale + top) / 2 - v0 * this.scale;
     this.fitted = true;
     this.userMoved = false;
-    this.draw();
   }
 
   zoom(factor, sx, sy) {
@@ -199,14 +291,14 @@ export class CanvasView {
     }
     if (state.tool === 'series') { this.drag = { type: 'place', start: p, cur: p }; return; }
     if (state.tool === 'base' || state.tool === 'area') { this.drag = { type: state.tool, start: p, cur: p }; return; }
-    const h = this.hitHandle(p);
-    if (h) {
+    const h = p.outside ? null : this.hitHandle(p);
+    if (h && this.shown(h.frame?.rect || { x: p.x, y: p.y, w: 0, h: 0 })) {
       checkpoint();
       this.drag = { type: 'resize', ...h };
       return;
     }
-    const hit = hitFrame(state.series, p.x, p.y);
-    if (hit) {
+    const hit = p.outside ? null : hitFrame(state.series, p.x, p.y);
+    if (hit && this.shown(hit.frame.rect)) {
       select(hit.series, hit.frame);
       checkpoint();
       this.drag = { type: 'move', series: hit.series, frame: hit.frame, last: p, whole: e.shiftKey, free: e.altKey };
@@ -328,8 +420,9 @@ export class CanvasView {
   }
 
   line(ctx, x0, y0, x1, y1) {
-    const [a, b] = this.toScreen(x0, y0);
-    const [c, d] = this.toScreen(x1, y1);
+    const p = this.panelFor((x0 + x1) / 2, (y0 + y1) / 2);
+    const [a, b] = this.toScreenIn(p, x0, y0);
+    const [c, d] = this.toScreenIn(p, x1, y1);
     ctx.moveTo(a, b); ctx.lineTo(c, d);
   }
 
@@ -340,25 +433,36 @@ export class CanvasView {
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     ctx.fillStyle = '#0f1012';
     ctx.fillRect(0, 0, W, H);
+    if (this.layoutKey() !== this._layoutKey) {
+      // Page, holder windows, focus or rotation changed: lay the panels out again.
+      this.fitNow();
+    }
     const area = this.viewArea();
     const [ax, ay, aw, ah] = this.rectToScreen(area);
     ctx.fillStyle = '#17191c';
-    ctx.fillRect(ax, ay, aw, ah);
+    for (const p of this.panels) ctx.fillRect(...this.rectToScreenIn(p, p.src));
     if (this.img && state.overview.available) {
       const a = state.overview.area;
-      ctx.save();
-      ctx.translate(this.ox, this.oy);
-      ctx.rotate((this.rotation * Math.PI) / 180);
-      ctx.scale(this.scale, this.scale);
-      ctx.imageSmoothingQuality = 'high';
-      ctx.drawImage(this.img, a.x, a.y, a.w, a.h);
-      ctx.restore();
+      for (const p of this.panels) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(...this.rectToScreenIn(p, p.src));
+        ctx.clip();
+        ctx.translate(this.ox + p.su * this.scale, this.oy + p.sv * this.scale);
+        ctx.rotate((this.rotation * Math.PI) / 180);
+        ctx.scale(this.scale, this.scale);
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(this.img, a.x, a.y, a.w, a.h);
+        ctx.restore();
+      }
     } else {
       ctx.strokeStyle = '#23262b';
       ctx.lineWidth = 1;
       ctx.beginPath();
-      for (let x = Math.ceil(area.x / 10) * 10; x <= area.x + area.w; x += 10) this.line(ctx, x, area.y, x, area.y + area.h);
-      for (let y = Math.ceil(area.y / 10) * 10; y <= area.y + area.h; y += 10) this.line(ctx, area.x, y, area.x + area.w, y);
+      for (const { src: g } of this.panels) {
+        for (let x = Math.ceil(g.x / 10) * 10; x <= g.x + g.w; x += 10) this.line(ctx, x, g.y, x, g.y + g.h);
+        for (let y = Math.ceil(g.y / 10) * 10; y <= g.y + g.h; y += 10) this.line(ctx, g.x, y, g.x + g.w, y);
+      }
       ctx.stroke();
       ctx.fillStyle = '#7d848d';
       ctx.font = '14px sans-serif';
@@ -368,7 +472,15 @@ export class CanvasView {
     }
     ctx.strokeStyle = '#3d424a';
     ctx.lineWidth = 1;
-    ctx.strokeRect(ax + 0.5, ay + 0.5, aw, ah);
+    for (const p of this.panels) {
+      const [px, py, pw, ph] = this.rectToScreenIn(p, p.src);
+      ctx.strokeRect(px + 0.5, py + 0.5, pw, ph);
+      if (p.label) {
+        ctx.fillStyle = '#9aa0a6';
+        ctx.font = 'bold 12px sans-serif';
+        ctx.fillText(p.label, px, py - 6);
+      }
+    }
     this.paintWindows(ctx);
     const sel = selected();
     if (state.page !== 'preview') for (const series of state.series) this.paintSeries(ctx, series, sel);
@@ -390,6 +502,7 @@ export class CanvasView {
     const p = holderProfile();
     const wins = p.windows?.length ? p.windows : (state.page === 'preview' && p.area ? [p.area] : []);
     if (!wins.length) return;
+    if (this.panels?.[0]?.label) return; // the windows are the panels: nothing around them is shown
     const [vx, vy, vw, vh] = this.rectToScreen(this.viewArea());
     ctx.fillStyle = state.page === 'preview' ? 'rgba(0,0,0,0.55)' : 'rgba(0,0,0,0.35)';
     ctx.beginPath();
@@ -458,6 +571,7 @@ export class CanvasView {
   paintSeries(ctx, series, sel) {
     const n = seriesNumber(series);
     series.frames.forEach((f, i) => {
+      if (!this.shown(f.rect)) return;
       const [x, y, w, h] = this.rectToScreen(f.rect);
       const isSel = sel && sel.frame === f;
       ctx.lineWidth = isSel ? 2.5 : 1.5;

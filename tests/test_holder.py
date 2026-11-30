@@ -169,3 +169,14 @@ def test_scanner_cancel_message(monkeypatch, tmp_path):
     be._cache["d"] = sane_cli._DeviceInfo(caps=caps)
     with pytest.raises(ScannerError, match="film holder is not in place"):
         be.scan(ScanRequest(device="d", area=Rect(x=0, y=0, w=10, h=10), dpi=600))
+
+
+def test_35mm_holder_keeps_its_two_slits():
+    from negascan.processing.analysis import holder_windows
+
+    slits = [Rect(x=55, y=15, w=49, h=250), Rect(x=115, y=15, w=49, h=250)]
+    extra = Rect(x=60, y=2, w=100, h=8)  # e.g. the calibration slots along the top
+    small = Rect(x=170, y=100, w=20, h=20)
+    got = holder_windows([extra, slits[1], small, slits[0]], "35mm")
+    assert got == slits
+    assert len(holder_windows([extra, *slits], "120-66")) == 3  # other holders: as found

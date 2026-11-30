@@ -1,3 +1,3 @@
 """NegaScan: scan film negatives and slides from a web browser."""
 
-__version__ = "0.7.1"
+__version__ = "0.7.2"

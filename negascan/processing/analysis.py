@@ -203,3 +203,13 @@ def detect_windows(img: np.ndarray, area: Rect, dpi: float, min_mm: float = 15.0
             ))
     out.sort(key=lambda r: (round(r.x / 10), r.y))
     return out
+
+
+def holder_windows(windows: list[Rect], holder_id: str) -> list[Rect]:
+    """Keep the openings that belong to the holder: the 35mm holder has two long film slits
+    (anything else found, like its small calibration slots, is dropped)."""
+    if holder_id == "35mm":
+        slits = [w for w in windows if max(w.w, w.h) >= 3 * min(w.w, w.h)]
+        slits = sorted(slits, key=lambda w: w.w * w.h, reverse=True)[:2]
+        return sorted(slits, key=lambda w: (w.x, w.y))
+    return windows

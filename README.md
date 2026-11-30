@@ -146,7 +146,10 @@ Each page shows only its own settings, and you can go back to any page at any ti
    in mm and can be corrected there, detected again from a preview, drawn, or cleared.
 2. **Load the film** in the holder, emulsion side down, with the white cover out of the lid.
 3. Pick the **Holder** and the **Film** type and press **Preview**. With **Only the film
-   windows** ticked, only the windows are scanned, and everything around them is dimmed.
+   windows** ticked, only the windows are scanned, and everything around them is dimmed. With
+   the 35mm holder the two film slits are shown one above the other (Window 1, Window 2),
+   without the plastic between them, as large as the screen allows. Only its two slits are
+   used; anything else found during setup (such as its calibration slots) is dropped.
 4. **View**: the preview is shown turned 270°, so the strips run across the screen with the
    start of each strip on the left. ⟲ and ⟳ turn it differently; this is remembered for the
    holder. New frames take the top of the screen as the top of the picture, so exports come out
@@ -172,7 +175,9 @@ Each page shows only its own settings, and you can go back to any page at any ti
 5. Segment tools: **Keep in line**, **Same size**, **Mirror**, **Top of all pictures**,
    **+ Frames**, **Fill between…**, **Even spacing** and **Snap to gaps** (lines frames up with
    the clear film between them). ▾ folds a segment to one line; **Collapse all** folds them all.
-6. **Find frames in the windows** (once the holder is set up): NegaScan looks along each film
+6. **Show** (35mm holder): **Window 1**, **Window 2** or **Both**. One slit at a time fills the
+   screen, which makes frames easier to mark; picking a frame in the list shows its slit.
+7. **Find frames in the windows** (once the holder is set up): NegaScan looks along each film
    window for the film and the gaps between the pictures and places the frames, one segment per
    piece of film (a cut strip gives two). Untick the frames you don't want; everything can still
    be moved and resized.

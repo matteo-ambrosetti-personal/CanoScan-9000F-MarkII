@@ -464,7 +464,7 @@ class JobManager:
     def holder_setup(self, req: HolderSetupRequest) -> Job:
         """Empty holder in place: find its windows, save them, then calibrate across them."""
         from . import store
-        from .processing.analysis import detect_windows
+        from .processing.analysis import detect_windows, holder_windows
 
         def run(job: Job):
             caps = self.backend.capabilities(req.device)
@@ -477,7 +477,7 @@ class JobManager:
                 area = next((s.area_mm for s in caps.sources if s.name == source), caps.sources[0].area_mm)
                 res = self._scan(job, req.device, area, 75, True, 16, source,
                                  lambda p: self._update(job, progress=share * p), purpose="holder_setup", calibrate=False)
-                found = detect_windows(res.image, res.area, res.dpi)
+                found = holder_windows(detect_windows(res.image, res.area, res.dpi), req.holder_id)
                 if not found:
                     raise RuntimeError(
                         "No holder windows found. Put the empty film holder in, take the white cover out of the "
