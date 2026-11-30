@@ -85,8 +85,14 @@ def test_noise_check_tells_pattern_from_random():
     base = np.full((h, w, 3), [0.30, 0.18, 0.10], np.float32)
     random_noise = base + rng.normal(0, 0.01, base.shape).astype(np.float32)
     r1 = noise.check((random_noise.clip(0, 1) * 65535).astype(np.uint16), ProcessingParams(), 600)
-    assert r1["ok"] and r1["column_pattern"] < 3
+    assert r1["ok"] and r1["column_pattern"] < 1.3 and r1["row_pattern"] < 1.3
     assert any("Random sensor noise" in v for v in r1["verdict"])
+    # Picture edges (bars, a horizon) are detail, not streaks.
+    scene = random_noise.copy()
+    scene[:, 100:120] *= 0.4
+    scene[150:, :] *= 0.6
+    r3 = noise.check((scene.clip(0, 1) * 65535).astype(np.uint16), ProcessingParams(), 600)
+    assert r3["column_pattern"] < 1.3 and r3["row_pattern"] < 1.3, r3
     cols = 1 + rng.normal(0, 0.03, (1, w, 1)).astype(np.float32)
     pattern = random_noise * cols
     r2 = noise.check((pattern.clip(0, 1) * 65535).astype(np.uint16), ProcessingParams(), 600)

@@ -7,7 +7,7 @@
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='6' y='2' width='20' height='28' rx='2' fill='%23c8742f'/%3E%3Crect x='10' y='6' width='12' height='9' fill='%23222'/%3E%3Crect x='10' y='17' width='12' height='9' fill='%23222'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="css/app.css">
 </head>
-<body>
+<body class="page-preview">
   <header class="topbar">
     <div class="brand">Nega<span>Scan</span></div>
     <label class="field">
@@ -16,31 +16,10 @@
     </label>
     <button id="refresh-devices" class="icon" title="Look for scanners again">&#x21bb;</button>
     <label class="field">
-      <span>Holder</span>
-      <select id="holder"></select>
-    </label>
-    <label class="field">
-      <span>Film</span>
-      <select id="film-type">
-        <option value="color_negative">Colour negative</option>
-        <option value="bw_negative">B&amp;W negative</option>
-        <option value="slide">Slide (positive)</option>
-      </select>
-    </label>
-    <label class="field">
       <span>Roll</span>
-      <input id="roll" type="text" value="roll01" size="10" spellcheck="false">
+      <input id="roll" type="text" value="01" size="5" spellcheck="false" title="Roll number for this session">
     </label>
     <div class="spacer"></div>
-    <label class="field">
-      <span>Preview</span>
-      <select id="preview-dpi">
-        <option value="75">75 dpi</option>
-        <option value="150" selected>150 dpi</option>
-        <option value="300">300 dpi</option>
-      </select>
-    </label>
-    <button id="preview" class="primary">Preview</button>
     <div class="menu">
       <button id="session-btn">Session &#x25BE;</button>
       <div class="menu-list" id="session-menu">
@@ -60,28 +39,19 @@
   <nav class="steps" id="steps"></nav>
 
   <main class="layout">
-    <aside class="panel left" id="plan-panel">
-      <div class="panel-head">
-        <h2>Frames</h2>
-        <div class="seg" id="tools">
-          <button data-tool="select" class="on" title="Select, move and resize frames (V)">Select</button>
-          <button data-tool="series" title="Mark a strip: draw the first frame, then click each next frame (A)">+ Series</button>
-        </div>
-      </div>
-      <p class="hint" id="tool-hint"></p>
-      <button class="primary hidden" id="tool-done">Done marking (Enter)</button>
-      <div id="strips"></div>
-      <div class="plan-foot">
-        <span id="plan-summary"></span>
-      </div>
+    <aside class="panel left" id="side">
+      <div class="side-page" id="side-preview"></div>
+      <div class="side-page" id="side-select"></div>
     </aside>
 
-    <section class="stage">
+    <section class="stage" id="stage">
       <div class="stage-bar">
         <div class="seg" id="view-mode">
           <button data-mode="positive" class="on" title="Show the preview inverted">Positive</button>
           <button data-mode="raw" title="Show the raw scanner image">Raw</button>
         </div>
+        <button id="view-rotl" class="icon" title="Turn the view left">⟲</button>
+        <button id="view-rotr" class="icon" title="Turn the view right">⟳</button>
         <div class="spacer"></div>
         <button id="zoom-out" class="icon" title="Zoom out">&minus;</button>
         <button id="zoom-fit" title="Fit to window">Fit</button>
@@ -90,39 +60,28 @@
       <canvas id="canvas"></canvas>
       <div class="filmstrip hidden" id="filmstrip"></div>
       <div class="stage-status" id="stage-status"></div>
-      <div class="progress-overlay hidden" id="preview-progress">
-        <div class="bar"><div></div></div>
-        <span></span>
-        <button class="small" id="preview-cancel">Cancel</button>
-      </div>
     </section>
 
-    <aside class="panel right">
-      <div class="tabs" id="tabs">
-        <button data-tab="adjust" class="on">Frame</button>
-        <button data-tab="export">Scan &amp; export</button>
-      </div>
-      <div class="tab" id="tab-adjust"></div>
-      <div class="tab hidden" id="tab-export"></div>
-    </aside>
+    <section class="page-full" id="page-adjust"></section>
+    <section class="page-full" id="page-export"></section>
   </main>
 
-  <div id="editor" class="editor hidden"></div>
   <div id="toast" class="toast hidden"></div>
   <dialog id="help">
     <h3>Shortcuts</h3>
     <table class="keys">
-      <tr><td>A</td><td>Mark a new series (strip)</td></tr>
-      <tr><td>Enter / Esc / V</td><td>Finish marking, back to Select</td></tr>
+      <tr><td>A</td><td>Select page: start selecting frames</td></tr>
+      <tr><td>Enter / Esc</td><td>Finish selecting</td></tr>
       <tr><td>Click, drag</td><td>Select and move a frame (stays in line when "Keep in line" is ticked)</td></tr>
       <tr><td>Alt + drag</td><td>Move a frame freely</td></tr>
-      <tr><td>Shift + drag</td><td>Move the whole series</td></tr>
+      <tr><td>Shift + drag</td><td>Move the whole segment</td></tr>
       <tr><td>Drag a corner</td><td>Resize (only this frame unless "Same size")</td></tr>
-      <tr><td>Arrows</td><td>Nudge 0.1 mm (Shift: 1 mm, Alt: whole series)</td></tr>
+      <tr><td>Arrows</td><td>Nudge 0.1 mm (Shift: 1 mm, Alt: whole segment)</td></tr>
       <tr><td>S</td><td>Skip / include the selected frame</td></tr>
       <tr><td>Delete</td><td>Remove the selected frame</td></tr>
       <tr><td>Tab</td><td>Next frame</td></tr>
-      <tr><td>E / double-click</td><td>Open the frame editor (← → next/previous, Esc closes)</td></tr>
+      <tr><td>E / double-click</td><td>Adjust the selected frame</td></tr>
+      <tr><td>← →</td><td>Adjust page: previous / next frame</td></tr>
       <tr><td>Cmd/Ctrl + Z</td><td>Undo (Shift: redo)</td></tr>
       <tr><td>Space + drag, wheel</td><td>Pan, zoom</td></tr>
     </table>

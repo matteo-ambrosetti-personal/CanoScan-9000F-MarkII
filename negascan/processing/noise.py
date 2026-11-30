@@ -30,6 +30,18 @@ def _highpass(v: np.ndarray, axis: int | None = None) -> np.ndarray:
     return v - np.apply_along_axis(lambda r: np.convolve(r, k, mode="same"), axis, v)
 
 
+def _pattern_ratio(hp: np.ndarray, mask: np.ndarray, axis: int) -> float:
+    """How much stronger the per-line average is than random noise would give (about 1 = no pattern)."""
+    n = mask.sum(axis=axis)
+    total = np.where(mask, hp, 0.0).sum(axis=axis)
+    keep = n >= 16
+    if keep.sum() < 8:
+        return 1.0
+    sigma = float(np.std(hp[mask])) + 1e-9
+    z = total[keep] / np.sqrt(n[keep])
+    return float(np.std(z) / sigma)
+
+
 def flat_tiles(lum: np.ndarray, tile: int, keep: float = 0.15) -> list[tuple[int, int]]:
     h, w = lum.shape
     scores = []
@@ -77,27 +89,25 @@ def check(raw: np.ndarray, params: ProcessingParams, dpi: float) -> dict:
         }
         out_stats[name] = round(float(np.median(on)) * 255, 2) if on else None
 
-    # Fixed patterns: average the high-passed image along columns (or rows).
-    # Random noise averages away by sqrt(n); a real pattern does not.
-    valid = (lum > 1e-4) & (lum < 0.995)
-    g = np.where(valid, lum, np.nan)
-    hp_x = _highpass(np.nan_to_num(g, nan=float(np.nanmean(g))), axis=1)
-    hp_y = _highpass(np.nan_to_num(g, nan=float(np.nanmean(g))), axis=0)
-    # Drop the borders, where the moving average runs off the image.
-    hp_x = hp_x[:, 4:-4]
-    hp_y = hp_y[4:-4, :]
-    sigma = float(np.std(hp_x)) + 1e-9
-    col_ratio = float(np.std(hp_x.mean(axis=0)) * np.sqrt(hp_x.shape[0]) / sigma)
-    row_ratio = float(np.std(hp_y.mean(axis=1)) * np.sqrt(hp_y.shape[1]) / (float(np.std(hp_y)) + 1e-9))
+    # Fixed patterns, measured only inside the flat tiles (edges in the
+    # picture would otherwise look like streaks): average the high-passed
+    # luminance down each column (or along each row). Random noise averages
+    # away by sqrt(n); a pattern repeated in every line does not.
+    m = 3  # stay clear of the 5-pixel filter's reach into neighbouring detail
+    mask = np.zeros(lum.shape, bool)
+    for y, x in tiles:
+        mask[y + m : y + tile - m, x + m : x + tile - m] = True
+    col_ratio = _pattern_ratio(_highpass(lum, axis=1), mask, axis=0)
+    row_ratio = _pattern_ratio(_highpass(lum, axis=0), mask, axis=1)
 
     worst = min(raw_stats, key=lambda k: raw_stats[k]["snr"])
     verdict = []
-    if col_ratio > 3:
+    if col_ratio > 1.6:
         verdict.append(
             f"Fixed vertical pattern (columns {col_ratio:.1f}x stronger than random noise would give): "
             "this comes from the scanner sensor and is removed by Calibrate on the Preview page."
         )
-    if row_ratio > 3:
+    if row_ratio > 1.6:
         verdict.append(
             f"Fixed horizontal banding ({row_ratio:.1f}x): usually the lamp flickering or warming up; "
             "let the scanner warm up a few minutes, or scan with 2 passes."

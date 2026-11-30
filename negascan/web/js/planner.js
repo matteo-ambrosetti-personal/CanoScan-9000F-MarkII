@@ -27,7 +27,8 @@ export function newSeries({ colorIndex = 0, axis = 'vertical' } = {}) {
   };
 }
 
-export const DEFAULT_EXPORT = { useDefaults: true, format: 'tiff16', dpi: 2400, depth: 16, name: '' };
+// quality: 'default' (the Export page settings) | a preset name | 'custom' (scan_dpi, passes, dpi, format below)
+export const DEFAULT_EXPORT = { quality: 'default', scan_dpi: 4800, passes: 1, dpi: 2400, format: 'tiff16', name: '' };
 
 // A new frame copies orientation, settings and export choices from `proto`
 // (the previous frame of the series) when given.
@@ -37,7 +38,8 @@ export function newFrame(rect, params, proto = null) {
     params: structuredClone(params),
     up: proto?.up || 'top',
     mirror: !!proto?.mirror,
-    export: structuredClone(proto?.export || DEFAULT_EXPORT),
+    number: '',
+    export: { ...structuredClone(proto?.export || DEFAULT_EXPORT), name: '' },
   };
 }
 
@@ -55,7 +57,16 @@ export function common(series, get) {
 export function normalizeFrame(frame, series) {
   frame.up ??= series?.up || 'top';
   frame.mirror ??= !!series?.mirror;
-  frame.export = { ...DEFAULT_EXPORT, ...(frame.export || {}) };
+  const ex = frame.export || {};
+  if (ex.useDefaults !== undefined && ex.quality === undefined) {
+    // 0.4 sessions: own settings become a custom quality.
+    ex.quality = ex.useDefaults ? 'default' : 'custom';
+    ex.scan_dpi = ex.dpi;
+    delete ex.useDefaults;
+    delete ex.depth;
+  }
+  frame.export = { ...DEFAULT_EXPORT, ...ex };
+  frame.number ??= '';
   frame.enabled ??= true;
   return frame;
 }

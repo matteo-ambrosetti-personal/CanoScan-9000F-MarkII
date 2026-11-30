@@ -1,9 +1,11 @@
 // Canvas: scan area, preview image and the marked frames.
-// Tools: select (move / resize), series (mark frames one after another),
-// base (sample the film base).
+// The view can be rotated (0/90/180/270) so strips can be read horizontally;
+// everything is stored in scanner millimetres and converted for display.
+// Tools: select (move / resize), series (mark frames), area (holder's useful
+// area), base (sample the film base).
 
 import {
-  state, emit, on, holder, select, selected, filmArea, defaultParams, seriesNumber, findSeries, checkpoint,
+  state, emit, on, holder, select, selected, filmArea, defaultParams, seriesNumber, findSeries, checkpoint, holderProfile, frameNo,
 } from './state.js';
 import {
   hitFrame, newSeries, newFrame, nextFrameRect, moveFrame, moveSeries, resizeFrame, cx, cy,
@@ -19,6 +21,7 @@ export class CanvasView {
     this.scale = 2;
     this.ox = 20;
     this.oy = 20;
+    this.rotation = 0;
     this.img = null;
     this.imgKey = '';
     this.mouse = null;
@@ -34,34 +37,92 @@ export class CanvasView {
       if (state.tool !== 'select') return;
       const p = this.toMM(e);
       const hit = hitFrame(state.series, p.x, p.y);
-      if (hit) { select(hit.series, hit.frame); emit('open-editor'); } else this.fit();
+      if (hit) { select(hit.series, hit.frame); emit('goto', 'adjust'); } else this.fit();
     });
     canvas.addEventListener('contextmenu', (e) => e.preventDefault());
-    for (const evt of ['change', 'selection', 'tool', 'geometry']) on(evt, () => this.draw());
+    for (const evt of ['change', 'selection', 'tool', 'geometry', 'holder-profile']) on(evt, () => this.draw());
     on('overview', () => this.loadImage(true));
     on('viewmode', () => this.loadImage(false));
+    on('page', () => requestAnimationFrame(() => this.resize()));
     this.resize();
+  }
+
+  // -- coordinates --------------------------------------------------------
+  rot(x, y) {
+    switch (this.rotation) {
+      case 90: return [-y, x];
+      case 180: return [-x, -y];
+      case 270: return [y, -x];
+      default: return [x, y];
+    }
+  }
+
+  unrot(u, v) {
+    switch (this.rotation) {
+      case 90: return [v, -u];
+      case 180: return [-u, -v];
+      case 270: return [-v, u];
+      default: return [u, v];
+    }
+  }
+
+  toScreen(x, y) {
+    const [u, v] = this.rot(x, y);
+    return [this.ox + u * this.scale, this.oy + v * this.scale];
+  }
+
+  rectToScreen(r) {
+    const [ax, ay] = this.toScreen(r.x, r.y);
+    const [bx, by] = this.toScreen(r.x + r.w, r.y + r.h);
+    return [Math.min(ax, bx), Math.min(ay, by), Math.abs(bx - ax), Math.abs(by - ay)];
+  }
+
+  toMM(e) {
+    const r = this.canvas.getBoundingClientRect();
+    const sx = e.clientX - r.left;
+    const sy = e.clientY - r.top;
+    const [x, y] = this.unrot((sx - this.ox) / this.scale, (sy - this.oy) / this.scale);
+    return { x, y, sx, sy };
+  }
+
+  // Screen direction (e.g. an arrow key) as a movement in millimetres.
+  screenDeltaToMM(dx, dy) { return this.unrot(dx, dy); }
+
+  setRotation(deg) {
+    this.rotation = ((deg % 360) + 360) % 360;
+    this.fit();
   }
 
   resize() {
     const r = this.canvas.getBoundingClientRect();
+    if (r.width < 2 || r.height < 2) return;
     const dpr = window.devicePixelRatio || 1;
     this.canvas.width = Math.max(1, Math.round(r.width * dpr));
     this.canvas.height = Math.max(1, Math.round(r.height * dpr));
     this.dpr = dpr;
-    if (!this.fitted) this.fit();
+    if (!this.userMoved) this.fit();
     this.draw();
   }
 
+  viewArea() {
+    return state.overview.available ? state.overview.area : (holderProfile().area || filmArea());
+  }
+
   fit() {
-    const area = state.overview.available ? state.overview.area : filmArea();
-    const w = this.canvas.width / this.dpr;
-    const h = this.canvas.height / this.dpr;
+    const area = this.viewArea();
+    const w = this.canvas.width / (this.dpr || 1);
+    const h = this.canvas.height / (this.dpr || 1);
     if (w < 10 || h < 10) return;
-    this.scale = Math.min((w - 30) / area.w, (h - 30) / area.h);
-    this.ox = (w - area.w * this.scale) / 2 - area.x * this.scale;
-    this.oy = (h - area.h * this.scale) / 2 - area.y * this.scale;
+    const pts = [[area.x, area.y], [area.x + area.w, area.y + area.h]].map(([x, y]) => this.rot(x, y));
+    const u0 = Math.min(pts[0][0], pts[1][0]);
+    const v0 = Math.min(pts[0][1], pts[1][1]);
+    const uw = Math.abs(pts[1][0] - pts[0][0]);
+    const vh = Math.abs(pts[1][1] - pts[0][1]);
+    this.scale = Math.min((w - 30) / uw, (h - 30) / vh);
+    this.ox = (w - uw * this.scale) / 2 - u0 * this.scale;
+    this.oy = (h - vh * this.scale) / 2 - v0 * this.scale;
     this.fitted = true;
+    this.userMoved = false;
     this.draw();
   }
 
@@ -69,20 +130,19 @@ export class CanvasView {
     const w = this.canvas.width / this.dpr;
     const h = this.canvas.height / this.dpr;
     sx ??= w / 2; sy ??= h / 2;
-    const mx = (sx - this.ox) / this.scale;
-    const my = (sy - this.oy) / this.scale;
+    const mu = (sx - this.ox) / this.scale;
+    const mv = (sy - this.oy) / this.scale;
+    this.userMoved = true;
     this.scale = Math.max(0.3, Math.min(80, this.scale * factor));
-    this.ox = sx - mx * this.scale;
-    this.oy = sy - my * this.scale;
+    this.ox = sx - mu * this.scale;
+    this.oy = sy - mv * this.scale;
     this.draw();
   }
 
-  // Centre the view on a frame (used by the filmstrip).
   reveal(rect) {
     const w = this.canvas.width / this.dpr;
     const h = this.canvas.height / this.dpr;
-    const sx = this.ox + cx(rect) * this.scale;
-    const sy = this.oy + cy(rect) * this.scale;
+    const [sx, sy] = this.toScreen(cx(rect), cy(rect));
     if (sx < 40 || sx > w - 40 || sy < 40 || sy > h - 40) {
       this.ox += w / 2 - sx;
       this.oy += h / 2 - sy;
@@ -95,7 +155,7 @@ export class CanvasView {
     if (!ov.available) { this.img = null; this.imgKey = ''; this.draw(); return; }
     const mode = state.viewMode === 'raw' ? 'raw' : state.filmType;
     const key = `${ov.stamp}|${mode}`;
-    if (key === this.imgKey) return;
+    if (key === this.imgKey) { if (refit) this.fit(); return; }
     this.imgKey = key;
     const img = new Image();
     img.onload = () => {
@@ -106,28 +166,19 @@ export class CanvasView {
     img.src = api.overviewUrl(mode, ov.stamp);
   }
 
-  toMM(e) {
-    const r = this.canvas.getBoundingClientRect();
-    const sx = e.clientX - r.left;
-    const sy = e.clientY - r.top;
-    return { x: (sx - this.ox) / this.scale, y: (sy - this.oy) / this.scale, sx, sy };
-  }
-
   addingSeries() {
     return state.tool === 'series' && state.addingTo ? findSeries(state.addingTo) : null;
   }
 
-  // Which corner handle of the selected frame is under the pointer.
   hitHandle(p) {
     const sel = selected();
     if (!sel) return null;
     const r = sel.frame.rect;
-    const tol = HANDLE / this.scale;
     const corners = [[r.x, r.y], [r.x + r.w, r.y], [r.x, r.y + r.h], [r.x + r.w, r.y + r.h]];
     for (let i = 0; i < 4; i++) {
-      const [hx, hy] = corners[i];
-      if (Math.abs(p.x - hx) <= tol && Math.abs(p.y - hy) <= tol) {
-        const [ax, ay] = corners[3 - i]; // opposite corner stays put
+      const [hx, hy] = this.toScreen(...corners[i]);
+      if (Math.abs(p.sx - hx) <= HANDLE && Math.abs(p.sy - hy) <= HANDLE) {
+        const [ax, ay] = corners[3 - i];
         return { ...sel, anchor: { x: ax, y: ay } };
       }
     }
@@ -143,7 +194,7 @@ export class CanvasView {
       return;
     }
     if (state.tool === 'series') { this.drag = { type: 'place', start: p, cur: p }; return; }
-    if (state.tool === 'base') { this.drag = { type: 'base', start: p, cur: p }; return; }
+    if (state.tool === 'base' || state.tool === 'area') { this.drag = { type: state.tool, start: p, cur: p }; return; }
     const h = this.hitHandle(p);
     if (h) {
       checkpoint();
@@ -165,10 +216,11 @@ export class CanvasView {
     this.mouse = p;
     const d = this.drag;
     if (d?.type === 'pan') {
+      if (Math.abs(p.sx - d.sx) + Math.abs(p.sy - d.sy) > 3) this.userMoved = true;
       this.ox = d.ox + (p.sx - d.sx);
       this.oy = d.oy + (p.sy - d.sy);
       if (Math.abs(p.sx - d.sx) + Math.abs(p.sy - d.sy) > 3) d.click = false;
-    } else if (d?.type === 'place' || d?.type === 'base') {
+    } else if (d?.type === 'place' || d?.type === 'base' || d?.type === 'area') {
       d.cur = p;
     } else if (d?.type === 'move') {
       const dx = p.x - d.last.x;
@@ -178,8 +230,7 @@ export class CanvasView {
       d.last = p;
       emit('geometry');
     } else if (d?.type === 'resize') {
-      const r = normRect(d.anchor, p);
-      resizeFrame(d.series, d.frame, r);
+      resizeFrame(d.series, d.frame, normRect(d.anchor, p));
       emit('geometry');
     } else {
       this.canvas.style.cursor = this.cursorFor(p);
@@ -190,11 +241,8 @@ export class CanvasView {
 
   cursorFor(p) {
     if (state.tool !== 'select') return 'crosshair';
-    const h = this.hitHandle(p);
-    if (h) return (h.anchor.x < p.x) === (h.anchor.y < p.y) ? 'nwse-resize' : 'nesw-resize';
-    const hit = hitFrame(state.series, p.x, p.y);
-    if (hit) return hit.series.lockAxis ? (hit.series.axis === 'vertical' ? 'ns-resize' : 'ew-resize') : 'move';
-    return 'grab';
+    if (this.hitHandle(p)) return 'nwse-resize';
+    return hitFrame(state.series, p.x, p.y) ? 'move' : 'grab';
   }
 
   onUp(e) {
@@ -207,6 +255,9 @@ export class CanvasView {
       const r = normRect(d.start, p);
       if (r.w < 0.3 || r.h < 0.3) { r.x -= 0.75; r.y -= 0.75; r.w = 1.5; r.h = 1.5; }
       emit('base-picked', r);
+    } else if (d.type === 'area') {
+      const r = normRect(d.start, p);
+      if (r.w > 5 && r.h > 5) emit('area-drawn', roundRect(r));
     } else if (d.type === 'move' || d.type === 'resize') {
       emit('change');
       emit('frame-edited');
@@ -216,32 +267,33 @@ export class CanvasView {
     this.draw();
   }
 
-  // Series tool: the first frame is drawn (or placed at the holder's size),
-  // every next click adds a frame of the same size.
+  // The rectangle the next click/drag will create, depending on the mode.
+  nextRect(start, end) {
+    const series = this.addingSeries();
+    const drawn = normRect(start, end);
+    const hd = holder();
+    const prev = series?.frames[series.frames.length - 1];
+    if (drawn.w > 3 && drawn.h > 3 && (!prev || state.selectMode === 'free')) return roundRect(drawn);
+    if (prev && state.selectMode !== 'free') return nextFrameRect(series, end);
+    const w = prev?.rect.w ?? hd.frame_w;
+    const h = prev?.rect.h ?? hd.frame_h;
+    return roundRect({ x: end.x - w / 2, y: end.y - h / 2, w, h });
+  }
+
   placeFrame(a, b) {
     let series = this.addingSeries();
-    const drawn = normRect(a, b);
+    const rect = this.nextRect(a, b);
     checkpoint();
-    if (!series || !series.frames.length) {
-      const hd = holder();
-      let rect;
-      if (drawn.w > 3 && drawn.h > 3) rect = roundRect(drawn);
-      else rect = roundRect({ x: a.x - hd.frame_w / 2, y: a.y - hd.frame_h / 2, w: hd.frame_w, h: hd.frame_h });
-      if (!series) {
-        series = newSeries({ colorIndex: state.series.length, axis: rect.h >= rect.w ? 'vertical' : 'horizontal' });
-        state.series.push(series);
-        state.addingTo = series.id;
-      }
-      const f = newFrame(rect, defaultParams(), state.newFrameDefaults);
-      series.frames.push(f);
-      select(series, f);
-    } else {
-      const rect = nextFrameRect(series, b);
-      const proto = series.frames[series.frames.length - 1];
-      const f = newFrame(rect, proto.params, proto);
-      series.frames.push(f);
-      select(series, f);
+    if (!series) {
+      series = newSeries({ colorIndex: state.series.length, axis: 'vertical' });
+      state.series.push(series);
+      state.addingTo = series.id;
+      if (state.selectMode === 'free') series.lockAxis = false;
     }
+    const proto = series.frames[series.frames.length - 1] || state.newFrameDefaults || null;
+    const f = newFrame(rect, proto?.params || defaultParams(), proto);
+    series.frames.push(f);
+    select(series, f);
     emit('change');
     emit('frame-added', series);
   }
@@ -250,10 +302,7 @@ export class CanvasView {
     const m = this.mouse;
     let s = m ? `x ${m.x.toFixed(1)} mm  y ${m.y.toFixed(1)} mm` : '';
     const sel = selected();
-    if (sel) {
-      const r = sel.frame.rect;
-      s += `   ·   selected ${r.w.toFixed(1)} × ${r.h.toFixed(1)} mm`;
-    }
+    if (sel) s += `   ·   selected ${sel.frame.rect.w.toFixed(1)} × ${sel.frame.rect.h.toFixed(1)} mm`;
     if (state.overview.available) s += `   ·   preview ${state.overview.dpi} dpi`;
     this.status.textContent = s;
   }
@@ -274,8 +323,10 @@ export class CanvasView {
     this._raf = requestAnimationFrame(() => { this._raf = null; this.paint(); });
   }
 
-  rectToScreen(r) {
-    return [this.ox + r.x * this.scale, this.oy + r.y * this.scale, r.w * this.scale, r.h * this.scale];
+  line(ctx, x0, y0, x1, y1) {
+    const [a, b] = this.toScreen(x0, y0);
+    const [c, d] = this.toScreen(x1, y1);
+    ctx.moveTo(a, b); ctx.lineTo(c, d);
   }
 
   paint() {
@@ -285,84 +336,98 @@ export class CanvasView {
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     ctx.fillStyle = '#0f1012';
     ctx.fillRect(0, 0, W, H);
-
-    const area = filmArea();
+    const area = this.viewArea();
     const [ax, ay, aw, ah] = this.rectToScreen(area);
     ctx.fillStyle = '#17191c';
     ctx.fillRect(ax, ay, aw, ah);
     if (this.img && state.overview.available) {
-      const [ix, iy, iw, ih] = this.rectToScreen(state.overview.area);
+      const a = state.overview.area;
+      ctx.save();
+      ctx.translate(this.ox, this.oy);
+      ctx.rotate((this.rotation * Math.PI) / 180);
+      ctx.scale(this.scale, this.scale);
       ctx.imageSmoothingQuality = 'high';
-      ctx.drawImage(this.img, ix, iy, iw, ih);
+      ctx.drawImage(this.img, a.x, a.y, a.w, a.h);
+      ctx.restore();
     } else {
       ctx.strokeStyle = '#23262b';
       ctx.lineWidth = 1;
       ctx.beginPath();
-      for (let x = Math.ceil(area.x / 10) * 10; x <= area.x + area.w; x += 10) {
-        const sx = this.ox + x * this.scale; ctx.moveTo(sx, ay); ctx.lineTo(sx, ay + ah);
-      }
-      for (let y = Math.ceil(area.y / 10) * 10; y <= area.y + area.h; y += 10) {
-        const sy = this.oy + y * this.scale; ctx.moveTo(ax, sy); ctx.lineTo(ax + aw, sy);
-      }
+      for (let x = Math.ceil(area.x / 10) * 10; x <= area.x + area.w; x += 10) this.line(ctx, x, area.y, x, area.y + area.h);
+      for (let y = Math.ceil(area.y / 10) * 10; y <= area.y + area.h; y += 10) this.line(ctx, area.x, y, area.x + area.w, y);
       ctx.stroke();
       ctx.fillStyle = '#7d848d';
       ctx.font = '14px sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText('Step 1: load the film holder and press Preview', ax + aw / 2, ay + Math.min(ah / 2, 60));
+      ctx.fillText('Load the film holder and press Preview', ax + aw / 2, ay + Math.min(ah / 2, 60));
       ctx.textAlign = 'left';
     }
     ctx.strokeStyle = '#3d424a';
     ctx.lineWidth = 1;
     ctx.strokeRect(ax + 0.5, ay + 0.5, aw, ah);
-
+    if (state.page === 'preview') this.paintUsefulArea(ctx);
     const sel = selected();
-    for (const series of state.series) this.paintSeries(ctx, series, sel);
+    if (state.page !== 'preview') for (const series of state.series) this.paintSeries(ctx, series, sel);
     if (state.tool === 'series') this.paintPlacement(ctx);
-    if (this.drag?.type === 'base') {
+    for (const t of ['base', 'area']) {
+      if (this.drag?.type !== t) continue;
       const [x, y, w, h] = this.rectToScreen(normRect(this.drag.start, this.drag.cur));
-      ctx.strokeStyle = '#fff';
-      ctx.setLineDash([3, 3]);
+      ctx.strokeStyle = t === 'area' ? '#57b67a' : '#fff';
+      ctx.setLineDash([4, 3]);
+      ctx.lineWidth = 1.5;
       ctx.strokeRect(x, y, w, h);
       ctx.setLineDash([]);
     }
   }
 
-  // Ghost of the frame the next click will create.
+  // The holder's remembered useful area (Preview page).
+  paintUsefulArea(ctx) {
+    const a = holderProfile().area;
+    if (!a) return;
+    const [x, y, w, h] = this.rectToScreen(a);
+    const [vx, vy, vw, vh] = this.rectToScreen(this.viewArea());
+    ctx.fillStyle = 'rgba(0,0,0,0.45)';
+    ctx.beginPath();
+    ctx.rect(vx, vy, vw, vh);
+    ctx.rect(x, y, w, h);
+    ctx.fill('evenodd');
+    ctx.strokeStyle = '#57b67a';
+    ctx.setLineDash([6, 4]);
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(x, y, w, h);
+    ctx.setLineDash([]);
+    ctx.fillStyle = '#57b67a';
+    ctx.font = 'bold 12px sans-serif';
+    ctx.fillText('useful area', x + 6, y + 16);
+  }
+
   paintPlacement(ctx) {
     const series = this.addingSeries();
     const d = this.drag;
-    if (d?.type === 'place' && (!series || !series.frames.length)) {
+    if (d?.type === 'place') {
       const r = normRect(d.start, d.cur);
-      if (r.w > 3 && r.h > 3) { this.paintGhost(ctx, r, `${r.w.toFixed(1)} × ${r.h.toFixed(1)} mm`); return; }
+      if (r.w > 3 && r.h > 3 && (!series?.frames.length || state.selectMode === 'free')) {
+        this.paintGhost(ctx, r, `${r.w.toFixed(1)} × ${r.h.toFixed(1)} mm`);
+        return;
+      }
     }
     if (!this.mouse) return;
-    let r;
-    if (series && series.frames.length) {
-      r = nextFrameRect(series, this.mouse);
-      if (series.lockAxis) {
-        // Guide line along the locked column / row.
-        const prev = series.frames[series.frames.length - 1].rect;
-        ctx.strokeStyle = series.color;
-        ctx.globalAlpha = 0.45;
-        ctx.setLineDash([6, 6]);
-        ctx.beginPath();
-        if (series.axis === 'vertical') {
-          const sx = this.ox + cx(prev) * this.scale;
-          ctx.moveTo(sx, 0); ctx.lineTo(sx, this.canvas.height);
-        } else {
-          const sy = this.oy + cy(prev) * this.scale;
-          ctx.moveTo(0, sy); ctx.lineTo(this.canvas.width, sy);
-        }
-        ctx.stroke();
-        ctx.setLineDash([]);
-        ctx.globalAlpha = 1;
-      }
-    } else {
-      const hd = holder();
-      r = { x: this.mouse.x - hd.frame_w / 2, y: this.mouse.y - hd.frame_h / 2, w: hd.frame_w, h: hd.frame_h };
+    const r = this.nextRect(this.mouse, this.mouse);
+    if (series?.frames.length && series.lockAxis && state.selectMode !== 'free') {
+      const prev = series.frames[series.frames.length - 1].rect;
+      ctx.strokeStyle = series.color;
+      ctx.globalAlpha = 0.45;
+      ctx.setLineDash([6, 6]);
+      ctx.beginPath();
+      if (series.axis === 'vertical') this.line(ctx, cx(prev), -2000, cx(prev), 2000);
+      else this.line(ctx, -2000, cy(prev), 2000, cy(prev));
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.globalAlpha = 1;
     }
     const n = series ? series.frames.length + 1 : 1;
-    this.paintGhost(ctx, r, `${n}`);
+    const label = state.selectMode === 'firstlast' && series?.frames.length === 1 ? 'last' : `${n}`;
+    this.paintGhost(ctx, r, label);
   }
 
   paintGhost(ctx, r, label) {
@@ -398,9 +463,9 @@ export class CanvasView {
       }
       ctx.strokeRect(x, y, w, h);
       ctx.setLineDash([]);
-      this.paintTop(ctx, series, f.up || series.up, x, y, w, h, isSel);
-      const label = `${n}·${i + 1}`;
-      ctx.font = `${Math.max(10, Math.min(14, this.scale * 3))}px sans-serif`;
+      this.paintTop(ctx, f, isSel ? '#ffffff' : series.color);
+      const label = `S${n}·F${frameNo(f, i)}`;
+      ctx.font = `${Math.max(10, Math.min(13, this.scale * 3))}px sans-serif`;
       const tw = ctx.measureText(label).width;
       ctx.fillStyle = isSel ? '#ffffff' : series.color;
       ctx.fillRect(x, y + h - 16, tw + 8, 16);
@@ -415,29 +480,39 @@ export class CanvasView {
     });
   }
 
-  // Bar and "TOP" on the edge that is the top of the photo.
-  paintTop(ctx, series, up, x, y, w, h, isSel) {
+  // Bar and "TOP" on the edge of the frame that is the top of the photo.
+  paintTop(ctx, f, color) {
+    const r = f.rect;
+    const edges = {
+      top: [r.x, r.y, r.x + r.w, r.y],
+      bottom: [r.x, r.y + r.h, r.x + r.w, r.y + r.h],
+      left: [r.x, r.y, r.x, r.y + r.h],
+      right: [r.x + r.w, r.y, r.x + r.w, r.y + r.h],
+    };
+    const [x0, y0, x1, y1] = edges[f.up || 'top'];
+    const [a, b] = this.toScreen(x0, y0);
+    const [c, d] = this.toScreen(x1, y1);
+    const [mx, my] = this.toScreen(cx(r), cy(r));
+    const ex = (a + c) / 2;
+    const ey = (b + d) / 2;
+    const len = Math.hypot(mx - ex, my - ey) || 1;
+    const nx = (mx - ex) / len;
+    const ny = (my - ey) / len;
     const t = Math.max(3, Math.min(6, this.scale * 0.8));
-    ctx.fillStyle = isSel ? '#ffffff' : series.color;
+    ctx.strokeStyle = color;
     ctx.globalAlpha = 0.9;
-    if (up === 'top') ctx.fillRect(x, y, w, t);
-    else if (up === 'bottom') ctx.fillRect(x, y + h - t, w, t);
-    else if (up === 'left') ctx.fillRect(x, y, t, h);
-    else ctx.fillRect(x + w - t, y, t, h);
+    ctx.lineWidth = t;
+    ctx.beginPath();
+    ctx.moveTo(a + nx * t / 2, b + ny * t / 2);
+    ctx.lineTo(c + nx * t / 2, d + ny * t / 2);
+    ctx.stroke();
     ctx.globalAlpha = 1;
-    if (Math.min(w, h) < 40) return;
-    ctx.save();
+    if (len < 18) return;
+    ctx.fillStyle = color;
     ctx.font = 'bold 10px sans-serif';
-    ctx.fillStyle = isSel ? '#ffffff' : series.color;
     ctx.textAlign = 'center';
-    if (up === 'top') ctx.fillText('TOP', x + w / 2, y + t + 11);
-    else if (up === 'bottom') ctx.fillText('TOP', x + w / 2, y + h - t - 4);
-    else {
-      ctx.translate(up === 'left' ? x + t + 11 : x + w - t - 11, y + h / 2);
-      ctx.rotate(up === 'left' ? -Math.PI / 2 : Math.PI / 2);
-      ctx.fillText('TOP', 0, 0);
-    }
-    ctx.restore();
+    ctx.fillText('TOP', ex + nx * (t + 9), ey + ny * (t + 9) + 4);
+    ctx.textAlign = 'left';
   }
 }
 

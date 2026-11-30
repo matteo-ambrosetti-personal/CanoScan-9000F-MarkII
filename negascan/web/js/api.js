@@ -20,6 +20,9 @@ async function request(method, url, body) {
 }
 
 export const api = {
+  get: (url) => request('GET', url),
+  post: (url, body) => request('POST', url, body),
+  put: (url, body) => request('PUT', url, body),
   config: () => request('GET', '/api/config'),
   devices: () => request('GET', '/api/devices'),
   capabilities: (device) => request('GET', `/api/capabilities?device=${encodeURIComponent(device)}`),

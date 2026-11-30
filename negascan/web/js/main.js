@@ -1,13 +1,15 @@
-import { state, emit, on, toast, dialog, holder, checkpoint, defaultParams } from './state.js';
-import { api, watchJob, desktop } from './api.js';
+import { state, emit, on, toast, dialog, checkpoint, defaultParams, holderProfile } from './state.js';
+import { api, desktop } from './api.js';
 import { CanvasView } from './canvas-view.js';
-import { initPlanPanel } from './plan-panel.js';
-import { initAdjust } from './adjust.js';
-import { initExport } from './export-panel.js';
 import { migrateStrip, newSeries, normalizeFrame } from './planner.js';
-import { initEditor } from './editor.js';
 import { initFilmstrip } from './filmstrip.js';
 import { initSteps } from './steps.js';
+import { initPreviewPage } from './page-preview.js';
+import { initSelectPage } from './page-select.js';
+import { initAdjustPage } from './page-adjust.js';
+import { initExportPage } from './page-export.js';
+import { applyPreset } from './quality.js';
+import './thumbs.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -48,61 +50,22 @@ async function loadCaps() {
   emit('caps');
 }
 
-async function refreshOverview() {
-  state.overview = await api.overview();
-  emit('overview');
-}
-
-async function runPreview() {
-  if (!state.device) return toast('No scanner selected.', true);
-  const btn = $('preview');
-  const overlay = $('preview-progress');
-  btn.disabled = true;
-  overlay.classList.remove('hidden');
-  const bar = overlay.querySelector('.bar > div');
-  const label = overlay.querySelector('span');
-  bar.style.width = '0%';
-  label.textContent = 'Starting preview…';
-  try {
-    const job = await api.preview({ device: state.device, dpi: +$('preview-dpi').value });
-    overlay.dataset.job = job.id;
-    const fin = await watchJob(job.id, (j) => {
-      bar.style.width = `${Math.round(j.progress * 100)}%`;
-      label.textContent = `${j.message || 'Scanning'} ${Math.round(j.progress * 100)}%`;
-    });
-    if (fin.status === 'error') toast(`Preview failed: ${fin.error}`, true);
-    else if (fin.status === 'done') {
-      await refreshOverview();
-      const d = fin.result?.notes?.delivered_mm;
-      if (d) toast(`The scanner covered ${d[0].toFixed(0)} × ${d[1].toFixed(0)} mm of the film area; the preview is placed to scale.`);
-    }
-  } catch (e) {
-    toast(e.message, true);
-  } finally {
-    btn.disabled = false;
-    overlay.classList.add('hidden');
-  }
-}
-
-function fillHolders() {
-  const sel = $('holder');
-  sel.innerHTML = '';
-  for (const h of state.config.holders) {
-    const o = document.createElement('option');
-    o.value = h.id; o.textContent = h.name;
-    sel.appendChild(o);
-  }
-  sel.value = state.holderId;
+function goto(page) {
+  if (!['preview', 'select', 'adjust', 'export'].includes(page)) return;
+  if (state.tool !== 'select' && page !== state.page) { state.tool = 'select'; state.addingTo = null; emit('tool'); }
+  state.page = page;
+  document.body.className = `page-${page}`;
+  emit('page', page);
 }
 
 function serialize(withParams = true) {
   return {
-    version: 3,
+    version: 4,
     holderId: state.holderId,
     filmType: state.filmType,
     roll: state.roll,
     device: state.device,
-    scan: state.scan,
+    export: state.export,
     series: state.series.map((s) => ({
       ...s,
       frames: s.frames.map((f) => (withParams ? f : { ...f, params: undefined })),
@@ -114,14 +77,12 @@ function applySession(data, { layoutOnly = false } = {}) {
   if (!layoutOnly) {
     state.holderId = data.holderId || state.holderId;
     state.filmType = data.filmType || state.filmType;
-    state.roll = data.roll || state.roll;
-    if (data.scan) state.scan = { ...state.scan, ...data.scan };
-    $('holder').value = state.holderId;
-    $('film-type').value = state.filmType;
+    if (data.roll) state.roll = String(data.roll).replace(/^roll/i, '') || '01';
+    if (data.export) state.export = { ...state.export, ...data.export };
+    else if (data.scan) Object.assign(state.export, { output_dir: data.scan.output_dir || state.export.output_dir });
     $('roll').value = state.roll;
   }
   checkpoint();
-  // Version 1 files stored interpolated strips; convert them to explicit frames.
   const loaded = data.series || (data.strips || []).map((s, i) => migrateStrip(s, i));
   state.series = loaded.map((s, i) => {
     const series = { ...newSeries({ colorIndex: i }), ...s };
@@ -133,6 +94,7 @@ function applySession(data, { layoutOnly = false } = {}) {
   emit('change');
   emit('frame-edited');
   emit('session-loaded');
+  emit('quality');
 }
 
 async function sessionMenu(act) {
@@ -140,7 +102,7 @@ async function sessionMenu(act) {
     if (act === 'save' || act === 'save-layout') {
       const kind = act === 'save' ? 'sessions' : 'layouts';
       const r = await dialog(act === 'save' ? 'Save session' : 'Save frame layout', [
-        { name: 'name', label: 'Name', value: act === 'save' ? (state.sessionName || state.roll) : `${state.holderId} holder` },
+        { name: 'name', label: 'Name', value: act === 'save' ? (state.sessionName || `roll ${state.roll}`) : `${state.holderId} holder` },
       ], 'Save');
       if (!r?.name) return;
       await api.save(kind, r.name, serialize(kind === 'sessions'));
@@ -157,12 +119,12 @@ async function sessionMenu(act) {
       applySession(data, { layoutOnly: kind === 'layouts' });
       if (kind === 'sessions') {
         state.sessionName = r.name;
-        if (data.preview_restored) await refreshOverview();
+        if (data.preview_restored) { state.overview = await api.overview(); emit('overview'); }
       }
       toast(`Loaded “${r.name}”.`);
     } else if (act === 'diagnostics') {
       toast('Collecting diagnostics…');
-      const res = await fetch('/api/diagnostics', { method: 'POST' }).then((r) => r.json());
+      const res = await api.post('/api/diagnostics');
       toast(`Saved ${res.path.split(/[\\/]/).pop()} (send it to get help with scanner problems).`);
       if (desktop.available) desktop.reveal(res.path);
     } else if (act === 'new') {
@@ -179,55 +141,53 @@ async function sessionMenu(act) {
   }
 }
 
+// Export settings, holder and film are remembered between launches.
+function currentPrefs() {
+  return { ...state.export, holder_id: state.holderId, film_type: state.filmType };
+}
+
+async function loadPrefs() {
+  let p = {};
+  try { p = await api.get('/api/prefs'); } catch { return; }
+  if (p.preset && p.preset !== 'custom') applyPreset(p.preset);
+  for (const [k, v] of Object.entries(p)) {
+    if (k === 'holder_id') state.holderId = v;
+    else if (k === 'film_type') state.filmType = v;
+    else if (k in state.export) state.export[k] = v;
+  }
+  let last = JSON.stringify(currentPrefs());
+  setInterval(() => {
+    const now = JSON.stringify(currentPrefs());
+    if (now === last) return;
+    last = now;
+    api.put('/api/prefs', currentPrefs()).catch(() => {});
+  }, 1500);
+}
+
 async function init() {
   state.config = await api.config();
-  state.scan.output_dir = state.config.default_output_dir;
-  fillHolders();
+  state.export.output_dir = state.config.default_output_dir;
+  applyPreset('high');
+  await loadPrefs();
+  try { state.holderProfiles = await api.get('/api/holders'); } catch { state.holderProfiles = {}; }
 
   const view = new CanvasView($('canvas'));
   window.negascanView = view; // handy for debugging and UI tests
-  initPlanPanel();
-  initAdjust();
-  initExport();
+  view.rotation = holderProfile().rotation || 0;
+  initPreviewPage(view);
+  initSelectPage(view);
+  initAdjustPage();
+  initExportPage();
   initFilmstrip();
-  initEditor();
-  const showTab = (t) => {
-    for (const b of $('tabs').querySelectorAll('button')) b.classList.toggle('on', b.dataset.tab === t);
-    $('tab-adjust').classList.toggle('hidden', t !== 'adjust');
-    $('tab-export').classList.toggle('hidden', t !== 'export');
-  };
-  initSteps({
-    preview: () => $('preview').focus(),
-    mark: () => { state.tool = 'series'; state.addingTo = null; emit('tool'); },
-    adjust: () => showTab('adjust'),
-    export: () => showTab('export'),
-  });
-  on('reveal', (rect) => view.reveal(rect));
-  $('help-btn').addEventListener('click', () => $('help').showModal());
-  window.addEventListener('keydown', (e) => { if (e.key === '?' && !e.target.closest('input, textarea')) $('help').showModal(); });
-  // Hold Space to pan with the mouse.
-  window.addEventListener('keydown', (e) => { if (e.key === ' ' && !e.target.closest('input, select, textarea, button, dialog')) view.spaceDown = true; });
-  window.addEventListener('keyup', (e) => { if (e.key === ' ') view.spaceDown = false; });
+  initSteps();
 
+  on('goto', goto);
+  on('reveal', (rect) => view.reveal(rect));
+  on('holder-profile', () => view.draw());
   $('device').addEventListener('change', async (e) => { state.device = e.target.value; await loadCaps(); view.fit(); });
   $('refresh-devices').addEventListener('click', loadDevices);
-  $('holder').addEventListener('change', (e) => {
-    state.holderId = e.target.value;
-    const h = holder();
-    if (h.film_type === 'slide') state.filmType = 'slide';
-    else if (state.filmType === 'slide') state.filmType = 'color_negative';
-    $('film-type').value = state.filmType;
-    state.scan.dpi = h.default_dpi;
-    emit('caps');
-    emit('viewmode');
-  });
-  $('film-type').addEventListener('change', (e) => { state.filmType = e.target.value; emit('viewmode'); });
-  $('roll').addEventListener('change', (e) => { state.roll = e.target.value.trim() || 'roll'; });
-  $('preview').addEventListener('click', runPreview);
-  $('preview-cancel').addEventListener('click', () => {
-    const id = $('preview-progress').dataset.job;
-    if (id) api.cancelJob(id);
-  });
+  $('roll').addEventListener('change', (e) => { state.roll = e.target.value.trim() || '01'; emit('change'); });
+  on('change', () => { if ($('roll').value !== state.roll) $('roll').value = state.roll; });
   $('view-mode').addEventListener('click', (e) => {
     const m = e.target.closest('button')?.dataset.mode;
     if (!m) return;
@@ -235,13 +195,17 @@ async function init() {
     for (const b of $('view-mode').querySelectorAll('button')) b.classList.toggle('on', b.dataset.mode === m);
     emit('viewmode');
   });
+  const turn = async (d) => {
+    const r = ((holderProfile().rotation || 0) + d + 360) % 360;
+    view.setRotation(r);
+    try { state.holderProfiles[state.holderId] = await api.put(`/api/holders/${encodeURIComponent(state.holderId)}`, { ...holderProfile(), rotation: r }); } catch { /* view only */ }
+    emit('holder-profile'); emit('change'); emit('quality');
+  };
+  $('view-rotl').addEventListener('click', () => turn(-90));
+  $('view-rotr').addEventListener('click', () => turn(90));
   $('zoom-in').addEventListener('click', () => view.zoom(1.25));
   $('zoom-out').addEventListener('click', () => view.zoom(0.8));
   $('zoom-fit').addEventListener('click', () => view.fit());
-  $('tabs').addEventListener('click', (e) => {
-    const t = e.target.closest('button')?.dataset.tab;
-    if (t) showTab(t);
-  });
   const menu = $('session-btn').parentElement;
   $('session-btn').addEventListener('click', (e) => { e.stopPropagation(); menu.classList.toggle('open'); });
   document.addEventListener('click', () => menu.classList.remove('open'));
@@ -249,14 +213,20 @@ async function init() {
     const act = e.target.closest('button')?.dataset.act;
     if (act) sessionMenu(act);
   });
-  on('caps', () => view.fit());
-  on('busy', (b) => { $('preview').disabled = b; });
+  $('help-btn').addEventListener('click', () => $('help').showModal());
+  window.addEventListener('keydown', (e) => {
+    if (e.key === '?' && !e.target.closest('input, textarea')) $('help').showModal();
+    if (e.key === ' ' && !e.target.closest('input, select, textarea, button, dialog')) view.spaceDown = true;
+  });
+  window.addEventListener('keyup', (e) => { if (e.key === ' ') view.spaceDown = false; });
   window.addEventListener('beforeunload', (e) => {
     if (state.series.length && !window.pywebview) e.preventDefault();
   });
 
+  goto('preview');
   await loadDevices();
-  await refreshOverview();
+  state.overview = await api.overview();
+  emit('overview');
 }
 
 init().catch((e) => toast(`Failed to start: ${e.message}`, true));

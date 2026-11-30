@@ -6,27 +6,39 @@ A local web app for scanning colour negatives, black and white negatives and sli
 It runs a small server on your computer and opens the interface in your browser, so it works the
 same on macOS, Linux and Windows browsers. Everything stays on your machine.
 
-![NegaScan with two 35mm strips planned and scanned](docs/screenshot.png)
+![NegaScan Select page: a turned preview with three segments of frames, one row per frame](docs/screenshot.png)
 
 ## What it does
 
-- **Preview** the whole film holder at low resolution, shown inverted (or raw).
-- **Plan frames fast**: click the first frame and the last frame of a strip, type how many shots
-  it holds, and every frame in between is placed automatically using the fixed spacing between
-  shots.
-- **Several strips per holder** and **film cut at different points**: add a strip per piece, or
-  split a strip at any frame so each piece gets its own spacing.
-- **Snap to gaps** aligns the frames with the unexposed gaps visible in the preview. Any frame
-  can also be dragged, nudged with the arrow keys, resized, or skipped.
-- **Per-frame adjustments** with live preview and histogram: film type (colour negative, B&W
-  negative, slide), colour or B&W output, automatic orange mask removal from the film base,
-  exposure, brightness, contrast, gamma, black and white points, temperature, tint, saturation,
-  sharpening, crop inset, rotation and mirroring. Copy settings to a strip or to all frames.
-- **Batch scan and export**: one scanner pass per frame at the chosen resolution (up to
-  4800 dpi), 16 or 8 bit, saved as TIFF 16-bit, TIFF 8-bit, JPEG or PNG with the resolution
-  stored in the file, plus an optional raw (uninverted) TIFF and a JSON sidecar with all settings.
-- **Sessions and layouts**: save the whole job (plan, settings, preview) and reopen it later, or
-  save just the frame layout of a holder to reuse on the next roll.
+The app has four pages, one per step, each with its own settings: **Preview · Select · Adjust ·
+Export**.
+
+- **Preview** the film holder at low resolution, shown inverted (or raw). NegaScan remembers,
+  per holder, the **useful area** where film can be (Suggest finds it for you), so later
+  previews are cropped and quicker, and the **view rotation**, so strips can run across the
+  screen.
+- **Select frames** in one of three modes: **one at a time** (draw the first frame, click each
+  next one: same size, kept in line), **first and last** (draw the first, click the last, type
+  how many shots: the frames in between are placed evenly), or **free** (draw every frame).
+  Frames are organised as **Roll → Segment → Frame**, one row per frame, each with its own
+  number, orientation, width, height and position (typed or dragged).
+- **Adjust** one frame at a time on a large picture: rescan it at any resolution up to the
+  scanner's maximum (with 1, 2 or 4 averaged passes) to judge detail and noise, then set film
+  type, colour or B&W output, exposure, brightness, contrast, shadows, highlights, gamma, black
+  and white points, temperature, tint, saturation, sharpening, colour noise reduction,
+  smoothing and dot removal. Everything is applied to the full-resolution scan on export.
+- **Quality presets** (Low, Medium, High, Ultra) set the preview, rescan, scan and saved
+  resolutions, the number of passes and the file format; every value is shown and editable,
+  with the pixel size, file size, scan time and the print size each setting supports.
+- **Export** all ticked frames, the selected frame, or **compare qualities** (the same frame at
+  several presets, side by side). A table with one row per frame lets you change quality,
+  resolution, format and file name per frame.
+- **Cleaner scans**: oversampling and multi-pass averaging in linear raw, an optional
+  **calibration** that removes the scanner's fixed column pattern, and a **Noise check** that
+  tells random sensor noise, column streaks and lamp banding apart and says what to do.
+- **Sessions and layouts**: save the whole job (frames, settings, preview) and reopen it later,
+  or save just the frame layout of a holder to reuse on the next roll. Export settings, the
+  holder and the film type are remembered between launches.
 - A built-in **scanner simulator** so you can try everything without the scanner attached.
 
 ## Install the Mac app (Apple Silicon)
@@ -114,48 +126,121 @@ The simulator is always listed in the scanner menu, next to any real scanner.
 
 ## Workflow
 
-The step bar under the toolbar shows where you are: **1 Preview · 2 Mark frames · 3 Adjust · 4 Export**.
+The step tabs under the toolbar show where you are: **1 Preview · 2 Select · 3 Adjust · 4 Export**.
+Each page shows only its own settings, and you can go back to any page at any time.
+
+### 1. Preview
 
 1. **Load the film** in the 9000F Mark II holder, emulsion side down, remove the white document
-   mat from the lid, and close it. Pick the **Holder** and **Film** type, name the roll, press
-   **Preview**.
-2. **Mark frames, one series per strip.** Press **+ Series** (or `A`) and drag a box around the
-   first frame of a strip (a click uses the holder's frame size). Then click on each next frame:
-   it gets the same size and, with **Keep in line** ticked, stays in the same column (↕) or row
-   (↔), so a click only sets its position along the strip. Press **Enter** or **Done** when the
-   strip is finished. Nothing is spaced automatically; when you want it, use:
-   - **Fill between…**: mark only the first and last frame, give the total number of shots, and
-     the frames in between are placed evenly;
-   - **Even spacing**: re-space the frames between the first and the last;
-   - **Snap to gaps**: line the frames up with the clear film between them.
-3. **Fine tune.** Drag a frame to move it (along the strip when locked; Alt+drag moves it freely,
-   Shift+drag moves the whole series), drag a corner to resize. Resizing changes only that frame
-   unless the series has **Same size** ticked; **Match size in series** applies one frame's size
-   to all. Arrow keys nudge, `S` skips a frame, Delete removes it, Cmd/Ctrl+Z undoes.
-4. **Orientation per series:** **Top of photos** (▲ ▶ ▼ ◀) says which edge of the frames is the
-   top of the pictures, and **Mirror** fixes film loaded the wrong way round. Exports are rotated
-   accordingly; a "TOP" bar on every frame shows the setting. The series buttons set all
-   frames at once; each frame can then be turned on its own.
-5. **Edit each frame** in the full-screen editor (double-click a frame, press `E`, or
-   **Edit frame…**): a large picture on the left and every setting of that frame on the right.
-   Each frame has its own orientation, mirror, film type, colour or black and white output,
-   tone and colour sliders, noise reduction, size, export format and resolution, and file name.
-   **Copy settings of this frame** applies chosen groups (orientation, colour, noise, export,
-   size) to the series or to all frames. ← and → move between frames.
-6. **Noise:** colour noise reduction (on by default) smooths the coloured specks that come from
-   the scanner sensor and film grain in smooth areas such as sky, without softening detail;
-   **Remove isolated dots** cleans single bright or coloured pixels. Both are scaled to the scan
-   resolution, so judge them on the export or on a **Sharper preview**.
-7. **Export:** **Export this frame** scans just the selected frame; the **Scan & export** tab
-   scans all included frames, this series, or the selected frame. File names can use
-   `{roll} {strip} {frame} {n} {label} {dpi} {format} {depth} {film} {color} {width} {height}
-   {wmm} {hmm} {date} {time}`. The settings of each image can be saved as a `.json` file in a
-   `settings` folder (off by default).
+   mat from the lid, and close it.
+2. Pick the **Holder**, the **Film** type and a **Quality** preset, then press **Preview**.
+3. **Useful area** (once per holder): press **Suggest** to find the part of the holder where
+   film can be, or **Draw** it yourself. With **Only the useful area** ticked, the next previews
+   scan only that part. **Forget** goes back to the whole holder.
+4. **View**: ⟲ and ⟳ turn the preview so strips run across the screen. This only turns the
+   view; the orientation of the pictures is set per frame. Both settings are remembered for
+   the holder.
+5. **Calibration** (optional, recommended once): see [Noise and calibration](#noise-and-calibration).
+
+### 2. Select
+
+1. Type the **roll** number (one roll per session).
+2. Choose **how to select**:
+   - **One at a time**: drag a box around the first frame, then click on each next frame. It
+     gets the same size and, with **Keep in line** ticked, stays in the same column or row.
+   - **First and last**: drag a box around the first frame, click on the last one, and type how
+     many shots there are. The frames in between are placed evenly. The next frame starts a new
+     segment.
+   - **Free**: drag a box around every frame, at any size.
+3. Press **Start selecting** (`A`), mark the frames, then **Done** (Enter). **New segment** starts
+   the next piece of film; segments are numbered, and frames carry their roll, segment and frame
+   number (`R01-S2-F05`). The frame number can be changed (for example `12A`).
+4. Each frame row has: include, number, orientation (⟲ ⟳, the arrow shows where the top of the
+   picture is), **Adjust**, remove, and **W, H, X, Y** in mm. Drag a frame to move it (along the
+   strip when locked; Alt+drag moves it freely, Shift+drag moves the whole segment) and drag a
+   corner to resize it.
+5. Segment tools: **Keep in line**, **Same size**, **Mirror**, **Top of all pictures**,
+   **+ Frames**, **Fill between…**, **Even spacing** and **Snap to gaps** (lines frames up with
+   the clear film between them).
+
+### 3. Adjust
+
+One frame at a time: pick it in the list or with ◀ ▶ (← →).
+
+- **Rescan** the frame at any resolution up to the scanner's maximum, with 1, 2 or 4 passes, to
+  see real detail and noise. The rescan is used for this page only; the export scans again with
+  the export settings.
+- **Film & colour**: film type, colour or B&W, **Auto** levels from the film base, and sliders for
+  exposure, brightness, contrast, shadows, highlights, gamma, black and white points,
+  temperature, tint, saturation, sharpening and crop inset.
+- **Noise**: colour noise reduction (on by default), smoothing, remove isolated dots, and
+  **Noise check**.
+- **Copy settings** (orientation, colour, noise) to the segment or to all frames.
+
+Everything here is stored with the frame and applied to the full-resolution raw scan on export.
+
+### 4. Export
+
+- **Quality** preset and its values (preview, rescan, scan at, passes, saved at, format), with an
+  estimate of pixel size, file size, scan time and print size.
+- **Folder**, **file names** (fields `{roll} {segment} {frame_no} {frame} {n} {label} {dpi}
+  {format} {depth} {film} {color} {width} {height} {wmm} {hmm} {quality} {date} {time}`; the
+  default is `{roll}_{segment}-{frame_no}`), JPEG quality, raw TIFF, settings files (`.json` in
+  a `settings` folder, off by default) and calibration.
+- The **frame table** has one row per frame: export or not, quality (Default, a preset, or
+  Custom with its own resolution and format), file name, and the status of the last export.
+- **Export N frames** exports the ticked frames, **Export selected frame** just one, and
+  **Compare qualities…** exports the selected frame once per chosen preset, with the quality in
+  the file name.
 
 If something looks wrong with a real scanner, **Session → Save diagnostics…** writes a zip to the
 Desktop with the scanner report and a sample of the raw data.
 
 Keyboard shortcuts: press `?` in the app.
+
+## Quality presets
+
+| Preset | Preview | Scan | Passes | Saved | Format | For |
+| --- | --- | --- | --- | --- | --- | --- |
+| Low | 75 dpi | 600 dpi | 1 | 600 dpi | JPEG | screens, sharing |
+| Medium | 150 dpi | 1200 dpi | 1 | 1200 dpi | TIFF 16-bit | prints up to about 10 × 15 cm |
+| High | 150 dpi | 4800 dpi | 1 | 2400 dpi | TIFF 16-bit | everything the scanner sees, low noise |
+| Ultra | 300 dpi | 4800 dpi | 2 | 4800 dpi | TIFF 16-bit | the cleanest file, slowest |
+
+When the scan resolution is higher than the saved one, NegaScan **oversamples**: it averages
+neighbouring pixels in linear raw before inverting the negative, which halves the random noise
+at 2×. Passes are aligned to a fraction of a pixel and averaged.
+
+The 9000F Mark II resolves about
+[1700 ppi of real detail from film](https://www.filmscanner.info/en/CanonCanoScan9000FMark2.html),
+far below its nominal 9600 dpi. The Export page shows both the print size by pixels and the
+size the real detail supports, so you can pick the smallest file that is sharp enough.
+
+## Noise and calibration
+
+Where the coloured specks in smooth areas (sky) come from, and what NegaScan does about each:
+
+- **Random sensor noise.** Dense parts of a negative pass little light, and inverting the
+  negative amplifies their noise, most of all in the blue channel. Fix: oversampling (High),
+  more passes (Ultra) and colour noise reduction.
+- **Fixed column pattern (fine vertical streaks).** Under SANE the film unit's data is
+  [raw 16-bit with no gamma table](https://www.rigacci.org/wiki/doku.php/doc/appunti/hardware/canoscan_9000f_mark_ii_negative_film),
+  and the driver
+  [skips the sensor calibration command for this scanner generation](https://github.com/hippich/sane-backends/blob/master/backend/pixma_mp810.c),
+  so differences between sensor columns stay in the image. Canon's and
+  [VueScan's](https://www.hamrick.com/vuescan/canon_9000f_mark_ii.html) software calibrate, and
+  [9000F users fix streaks the same way](https://community.usa.canon.com/t5/General-Discussion/Light-Streaks-on-Dark-Photos-Scanned-with-Canoscan-9000F-MarkII/m-p/212196).
+  Fix: **Calibrate…** on the Preview page.
+- **Horizontal banding**: the lamp warming up or flickering. Fix: let the scanner warm up, or
+  scan with 2 passes.
+
+**Calibrate…** (Preview page): take the holder out, close the lid, and NegaScan scans a thin
+strip of the bare light at each chosen resolution. It stores one gain per sensor column and
+applies it to every film scan at that resolution (or the nearest one). Calibrate again if you
+move the scanner or after a long time.
+
+**Noise check** (Adjust page) measures the flattest parts of the frame and reports which kind of
+noise it has and what to change.
 
 ## Notes on quality
 
@@ -165,15 +250,18 @@ Keyboard shortcuts: press `?` in the app.
   out, then each channel gets its own black and white point, which removes the mask and any cast.
 - The film base and levels measured on the preview are locked when you press Auto, so the final
   high resolution scans match what you saw. Without Auto, levels are measured per frame.
-- The 9000F Mark II resolves roughly 2400 to 3200 dpi of real detail from film. 4800 dpi files
-  are much bigger with little gain; 120 film is usually best at 1200 to 2400 dpi.
-- Infrared dust removal (FARE) is not available through SANE and is not supported.
+- See [Quality presets](#quality-presets) for resolutions: scanning at 4800 dpi and saving at
+  2400 (High) keeps all the real detail with less noise; 120 film is usually best at 1200 to
+  2400 dpi.
+- Infrared dust removal (FARE) is not supported.
 
 ## Files
 
-- Output images: `<folder>/<roll>_<strip>-<frame>.tif` (pattern set in **File names**, fields
-  `{roll} {strip} {frame} {n} {label} {date}`), plus a `.json` sidecar with the settings used.
-- Sessions and layouts: `~/NegaScan/` (change with the `NEGASCAN_HOME` environment variable).
+- Output images: `<folder>/<roll>_<segment>-<frame_no>.tif` (pattern set in **File names**),
+  optionally with a raw TIFF and a `settings/<name>.json` file with the settings used.
+- Sessions, layouts, holder profiles (`holders.json`), remembered settings (`prefs.json`) and
+  calibrations (`calibration/`): `~/NegaScan/` (change with the `NEGASCAN_HOME` environment
+  variable).
 - If `scanimage` is not on your `PATH`, set `NEGASCAN_SCANIMAGE` to its full path.
 
 ## Development

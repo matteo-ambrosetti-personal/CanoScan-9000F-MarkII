@@ -139,6 +139,14 @@ def create_app(backend) -> FastAPI:
         return quality.estimate(req.w_mm, req.h_mm, req.scan_dpi, req.dpi, req.passes, req.format)
 
     # -- holders: useful area and orientation -----------------------------
+    @app.get("/api/prefs")
+    def get_prefs():
+        return store.prefs()
+
+    @app.put("/api/prefs")
+    def put_prefs(data: dict = Body(...)):
+        return store.save_prefs(data)
+
     @app.get("/api/holders")
     def holder_profiles():
         return store.holder_profiles()

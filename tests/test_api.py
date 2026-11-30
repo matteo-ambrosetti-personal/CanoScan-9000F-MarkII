@@ -172,6 +172,11 @@ def test_holder_profile_suggest_area_calibrate_and_noise_check(tmp_path, monkeyp
     with TestClient(create_app(MultiBackend([mock]))) as c:
         cfg = c.get("/api/config").json()
         assert cfg["presets"]["ultra"]["passes"] == 2
+        # Remembered settings: only known keys and plain values are kept.
+        assert c.get("/api/prefs").json() == {}
+        saved = c.put("/api/prefs", json={"output_dir": "/x/y", "preset": "ultra", "evil": 1, "dpi": {"a": 1}}).json()
+        assert saved == {"output_dir": "/x/y", "preset": "ultra"}
+        assert c.get("/api/prefs").json() == saved
         wait(c, c.post("/api/preview", json={"device": dev, "dpi": 75}).json()["id"])
         area = c.get("/api/preview/suggest-area").json()
         # The simulated film strips span x 62..157 mm and y 20..259 mm.

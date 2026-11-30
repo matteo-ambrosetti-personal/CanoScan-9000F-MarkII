@@ -96,6 +96,33 @@ def holders_file() -> Path:
     return home() / "holders.json"
 
 
+PREF_KEYS = {
+    "preset", "preview_dpi", "frame_preview_dpi", "scan_dpi", "passes", "dpi", "format", "depth",
+    "output_dir", "filename_template", "jpeg_quality", "save_raw", "save_sidecar", "use_calibration",
+    "holder_id", "film_type",
+}
+
+
+def prefs_file() -> Path:
+    return home() / "prefs.json"
+
+
+def prefs() -> dict:
+    """Settings remembered between launches (export folder, name pattern, quality...)."""
+    try:
+        data = json.loads(prefs_file().read_text())
+        return {k: v for k, v in data.items() if k in PREF_KEYS} if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_prefs(data: dict) -> dict:
+    keep = {k: v for k, v in data.items() if k in PREF_KEYS and isinstance(v, (str, int, float, bool))}
+    home().mkdir(parents=True, exist_ok=True)
+    prefs_file().write_text(json.dumps(keep, indent=1))
+    return keep
+
+
 def holder_profiles() -> dict:
     p = holders_file()
     if not p.exists():

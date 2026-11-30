@@ -4,6 +4,7 @@ export const DEFAULT_PARAMS = {
   film_type: 'color_negative', output: 'color', film_base: null, levels_low: null, levels_high: null,
   exposure: 0, brightness: 0, contrast: 0, gamma: 1, black: 0, white: 1, temperature: 0, tint: 0,
   saturation: 1, sharpen: 0, crop_inset: 0, denoise_chroma: 0.5, denoise_luma: 0, despeckle: true,
+  shadows: 0, highlights: 0,
 };
 
 export const state = {
@@ -11,16 +12,26 @@ export const state = {
   devices: [],
   device: null,
   caps: null,
+  page: 'preview', // 'preview' | 'select' | 'adjust' | 'export'
   holderId: '35mm',
+  holderProfiles: {}, // holder id -> { area, rotation }
+  useArea: true, // preview only the holder's useful area
   filmType: 'color_negative',
-  roll: 'roll01',
+  roll: '01', // one roll per session
   overview: { available: false },
   viewMode: 'positive',
-  series: [],
+  series: [], // segments of film (one per strip piece)
   sel: null, // { seriesId, frameId }
-  tool: 'select', // 'select' | 'series' | 'base'
-  addingTo: null, // series id while marking frames of a series
-  scan: { dpi: 2400, depth: 16, format: 'tiff16', save_raw: false, save_sidecar: false, output_dir: '', filename_template: '{roll}_{strip}-{frame:02d}', jpeg_quality: 95, scope: 'all' },
+  tool: 'select', // 'select' | 'series' | 'base' | 'area'
+  selectMode: 'single', // 'single' | 'firstlast' | 'free'
+  addingTo: null, // segment id while marking
+  // Export defaults; the quality preset fills the first group.
+  export: {
+    preset: 'high', preview_dpi: 150, frame_preview_dpi: 1200, scan_dpi: 4800, passes: 1, dpi: 2400,
+    format: 'tiff16', depth: 16,
+    output_dir: '', filename_template: '{roll}_{segment}-{frame_no}', jpeg_quality: 95,
+    save_raw: false, save_sidecar: false, use_calibration: true,
+  },
   exported: false,
   sessionName: '',
 };
@@ -67,11 +78,14 @@ export function redo() {
   restore(redoStack.pop());
   return true;
 }
-export function clearHistory() { undoStack.length = 0; redoStack.length = 0; }
 
 // -- helpers -------------------------------------------------------------------
 export function holder() {
   return state.config?.holders.find((h) => h.id === state.holderId) || state.config?.holders[0];
+}
+
+export function holderProfile() {
+  return state.holderProfiles[state.holderId] || { area: null, rotation: 0 };
 }
 
 export function defaultParams() {
@@ -95,8 +109,13 @@ export function select(series, frame) {
 
 export function seriesNumber(series) { return state.series.indexOf(series) + 1; }
 
+export function frameNo(frame, index) {
+  return frame?.number ? String(frame.number) : String(index + 1).padStart(2, '0');
+}
+
+// Roll → Segment → Frame, e.g. R01-S2-F05 (or the printed frame number, R01-S2-F12A).
 export function frameLabel(series, index) {
-  return `S${seriesNumber(series)}-${String(index + 1).padStart(2, '0')}`;
+  return `R${state.roll}-S${seriesNumber(series)}-F${frameNo(series.frames[index], index)}`;
 }
 
 export function allFrames() {
@@ -110,6 +129,11 @@ export function filmArea() {
   return src.area_mm;
 }
 
+export function maxDpi() {
+  const r = state.caps?.resolutions;
+  return r?.length ? Math.max(...r) : 4800;
+}
+
 let toastTimer = null;
 export function toast(msg, isError = false) {
   const el = document.getElementById('toast');
@@ -120,7 +144,7 @@ export function toast(msg, isError = false) {
   toastTimer = setTimeout(() => el.classList.add('hidden'), isError ? 8000 : 3500);
 }
 
-// Promise based dialog. fields: [{name, label, value, options?, type?}]
+// Promise based dialog. fields: [{name, label, value, options?, type?, checks?}]
 export function dialog(title, fields, okLabel = 'OK', note = '') {
   const dlg = document.getElementById('dialog');
   document.getElementById('dialog-title').textContent = title;
@@ -140,7 +164,17 @@ export function dialog(title, fields, okLabel = 'OK', note = '') {
     lab.style.marginTop = '8px';
     lab.textContent = f.label;
     let input;
-    if (f.options) {
+    if (f.checks) {
+      // Several checkboxes; value is the list of ticked names.
+      input = document.createElement('div');
+      input.className = 'row wrap';
+      for (const [v, t, on] of f.checks) {
+        const l = document.createElement('label');
+        l.innerHTML = `<input type="checkbox" value="${v}" ${on ? 'checked' : ''}> ${t}`;
+        input.appendChild(l);
+      }
+      input.getValue = () => [...input.querySelectorAll('input:checked')].map((c) => c.value);
+    } else if (f.options) {
       input = document.createElement('select');
       for (const o of f.options) {
         const opt = document.createElement('option');
@@ -166,12 +200,12 @@ export function dialog(title, fields, okLabel = 'OK', note = '') {
     dlg.onclose = () => {
       if (dlg.returnValue !== 'ok') return resolve(null);
       const out = {};
-      for (const [k, el] of Object.entries(inputs)) out[k] = el.value;
+      for (const [k, el] of Object.entries(inputs)) out[k] = el.getValue ? el.getValue() : el.value;
       resolve(out);
     };
     dlg.showModal();
     const first = Object.values(inputs)[0];
-    first?.focus();
+    first?.focus?.();
     first?.select?.();
   });
 }
