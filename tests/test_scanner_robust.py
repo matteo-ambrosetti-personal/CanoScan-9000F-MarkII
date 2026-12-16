@@ -138,3 +138,33 @@ def test_holder_setup_clipped_lamp_then_calibrate_from_film(tmp_path, monkeypatc
     base = col_pattern(clean)
     assert col_pattern(raw) > 3 * base
     assert col_pattern(fixed) < 1.4 * base
+
+
+def test_calibration_strip_across_bare_glass_uses_the_slits():
+    """Levels measured on a real 9000F Mark II at 300 dpi: an empty 35mm slit
+    reads about (0.80, 0.87, 0.73) of full scale, the holder plastic 0.03, and
+    the bare glass beside the holder is clipped white. A strip across all three
+    used to take the clipped glass as the reference and fail ("brighter than the
+    sensor can measure"); the slits are what must be measured."""
+    rng = np.random.default_rng(3)
+    s = 600 / 25.4
+    widths = [(25.4, "slit"), (14.4, "plastic"), (24.4, "slit"), (7.1, "plastic"), (68.0, "glass")]
+    cols = []
+    for mm, kind in widths:
+        n = int(round(mm * s))
+        if kind == "slit":
+            cols.append(np.tile([0.80, 0.87, 0.73], (n, 1)) * (1 + rng.normal(0, 0.01, (n, 1))))
+        elif kind == "plastic":
+            cols.append(np.full((n, 3), 0.027))
+        else:
+            cols.append(np.full((n, 3), 1.2))
+    row = np.concatenate(cols)
+    img = row[None] * (1 + rng.normal(0, 0.002, (60, row.shape[0], 3)))
+    raw = (np.clip(img, 0, 1) * 65535).astype(np.uint16)
+    gains, info = calibration.build_gains(raw)
+    assert info["channels"] == ["red", "green", "blue"] and info["clipped_channels"] == [], info
+    assert 0.75 < info["level"] < 0.85 and info["lit_fraction"] > 0.2
+    slit1 = slice(int(2 * s), int(23 * s))
+    assert gains[slit1, 0].std() > 0.005  # the slit's columns are measured
+    glass = slice(int((25.4 + 14.4 + 24.4 + 7.1 + 2) * s), None)
+    assert np.all(gains[glass] == 1.0)  # the glass is left alone

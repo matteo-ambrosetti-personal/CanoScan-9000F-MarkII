@@ -98,6 +98,7 @@ def test_holder_setup_find_frames_and_margin_render(client35):
     assert len(fin["result"]["windows"]) == 2 and [x["dpi"] for x in fin["result"]["calibrated"]] == [600, 1200]
     prof = c.get("/api/holders").json()["35mm"]
     assert len(prof["windows"]) == 2 and prof["rotation"] == 270
+    assert prof["lamp"] > 0.5  # the bare lamp through the empty holder, for finding frames later
     assert [x["dpi"] for x in c.get("/api/calibration", params={"device": dev}).json()["calibrated"]] == [600, 1200]
 
     # Preview of the windows' bounding box, then find frames.
@@ -180,3 +181,99 @@ def test_35mm_holder_keeps_its_two_slits():
     got = holder_windows([extra, slits[1], small, slits[0]], "35mm")
     assert got == slits
     assert len(holder_windows([extra, *slits], "120-66")) == 3  # other holders: as found
+
+
+# What holder setup found on a real 9000F Mark II: the two slits, plus the bare
+# glass beside the holder (clipped white), which is larger than a slit.
+REAL_SLITS = [Rect(x=76.2, y=21.3, w=25.4, h=227.5), Rect(x=115.8, y=21.3, w=24.4, h=227.5)]
+BARE_GLASS = Rect(x=147.3, y=0.0, w=68.0, h=249.8)
+FILM_UNIT = Rect(x=0, y=0, w=216.069, h=297.011)
+
+
+def test_35mm_holder_drops_the_bare_glass_beside_it():
+    from negascan.processing.analysis import holder_windows
+
+    # Keeping the two largest openings kept the bare glass and lost a slit.
+    assert holder_windows([*REAL_SLITS, BARE_GLASS], "35mm") == REAL_SLITS
+    # Any holder: an opening that runs to the film unit's edges is not a window.
+    assert holder_windows([*REAL_SLITS, BARE_GLASS], "120-66", FILM_UNIT) == REAL_SLITS
+    # The film unit delivers only ~250 mm of height: a slit near that edge stays.
+    delivered = Rect(x=0, y=0, w=216.069, h=250.6)
+    assert holder_windows([*REAL_SLITS, BARE_GLASS], "120-66", delivered) == REAL_SLITS
+
+
+def test_saved_profile_with_bare_glass_is_cleaned(tmp_path, monkeypatch):
+    from negascan.jobs import saved_windows
+
+    monkeypatch.setenv("NEGASCAN_HOME", str(tmp_path))
+    store.save_holder_profile("35mm", {"windows": [w.model_dump() for w in (*REAL_SLITS, BARE_GLASS)]})
+    assert saved_windows("35mm") == REAL_SLITS
+    assert saved_windows("35mm", FILM_UNIT) == REAL_SLITS
+
+
+# Light levels measured on a real 9000F Mark II preview (300 dpi, 35mm holder, colour negatives).
+PLASTIC = 0.0045
+LAMP = (0.805, 0.870, 0.733)  # about neutral
+BASE = (0.209, 0.143, 0.044)  # clear colour-negative film between frames: orange
+LEADER = (0.0323, 0.0148, 0.0053)  # fogged leader at the end of the roll: dense and even
+SLIT1 = Rect(x=76.2, y=21.3, w=25.4, h=227.5)
+SLIT2 = Rect(x=115.8, y=21.3, w=25.4, h=227.5)
+
+
+def real_like_preview(dpi=150):
+    """Slit 1: glass, a frame, a frame cut short by the fogged leader (with a sticker on it), glass.
+    Slit 2: a strip of 6 frames filling the slit end to end, no glass anywhere."""
+    area = Rect(x=70, y=5, w=78, h=245)
+    s = dpi / 25.4
+    img = np.full((int(area.h * s), int(area.w * s), 3), PLASTIC, np.float32)
+    rng = np.random.default_rng(11)
+
+    def put(r, value):
+        x0, y0, x1, y1 = r.to_px(dpi, area.x, area.y)
+        img[y0:y1, x0:x1] = value(y1 - y0, x1 - x0) if callable(value) else value
+
+    def picture(h, w):  # the negative of a scene: denser than the base, with soft detail
+        blob = rng.normal(0, 1, (h, w)).astype(np.float32)
+        k = np.ones(7, np.float32) / 7
+        for ax in (0, 1):
+            blob = np.apply_along_axis(lambda r: np.convolve(r, k, mode="same"), ax, blob)
+        blob /= blob.std()
+        return np.array(BASE, np.float32) * 10 ** (-(0.35 + 0.15 * blob))[..., None]
+
+    w1, w2 = SLIT1, SLIT2
+    put(w1, LAMP)
+    put(Rect(x=w1.x, y=81.3, w=w1.w, h=36.0), picture)
+    # A bright sky across the frame's first 12 mm: on the negative it is as dense as
+    # 1.1 above the base (more than the leader). Still film, not holder plastic.
+    put(Rect(x=w1.x, y=81.3, w=w1.w, h=12.0), lambda h, w: picture(h, w) * 10 ** -0.75)
+    put(Rect(x=w1.x, y=117.3, w=w1.w, h=2.2), BASE)
+    put(Rect(x=w1.x, y=119.5, w=w1.w, h=27.0), picture)
+    put(Rect(x=w1.x, y=146.5, w=w1.w, h=87.0), LEADER)
+    put(Rect(x=w1.x + 4, y=213.0, w=15.0, h=8.0), 0.004)  # a sticker on the leader
+    y = w2.y
+    put(w2, BASE)
+    for k in range(6):
+        put(Rect(x=w2.x, y=y, w=w2.w, h=min(35.8, w2.y + w2.h - y)), picture)
+        y += 38.0
+    return (np.clip(img, 0, 1) * 65535).astype(np.uint16), area, dpi
+
+
+@pytest.mark.parametrize("known_lamp", [True, False])
+def test_find_frames_on_real_film_levels(known_lamp):
+    from negascan import planner
+
+    img, area, dpi = real_like_preview()
+    lamp = planner.lamp_level([SLIT1, SLIT2], img, area, dpi) if known_lamp else None
+    if known_lamp:
+        assert lamp == pytest.approx(0.86, abs=0.02)  # from slit 1's glass, not slit 2's film
+    # Slit 2 is film from end to end: its brightest part is the film between frames,
+    # not the lamp, so the gaps are not cuts (this used to give 3 pieces of 1 frame).
+    pieces = planner.find_frames(SLIT2, img, area, dpi, 24, 36, 38, True, lamp=lamp)
+    assert len(pieces) == 1 and len(pieces[0]) == 6, pieces
+    for k, r in enumerate(pieces[0]):
+        assert abs(r.y - (21.3 + 38 * k)) < 1.5, pieces
+    # Slit 1: the dense sky and leader are film, not plastic; the leader holds no picture,
+    # so no frames on it. The frame it cuts short is still found.
+    pieces = planner.find_frames(SLIT1, img, area, dpi, 24, 36, 38, True, lamp=lamp)
+    ys = [r.y for pc in pieces for r in pc]
+    assert len(ys) == 2 and abs(ys[0] - 81.3) < 1.5 and abs(ys[1] - 119.5) < 1.5, pieces

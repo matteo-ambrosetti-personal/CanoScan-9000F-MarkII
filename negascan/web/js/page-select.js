@@ -3,13 +3,15 @@
 
 import {
   state, emit, on, select, selected, seriesNumber, toast, dialog, findSeries, checkpoint, undo, redo, holder, frameNo, frameLabel,
-  holderProfile, defaultParams,
+  holderProfile, defaultParams, numbering, autoFrameNo, windowIndexOf, retireSeries, choose, slitFilm, twoRolls, setSlit, rollOf,
 } from './state.js';
+import { slitsHtml, bindSlits } from './film-slits.js';
 import {
-  fillBetween, evenOut, matchSize, moveFrame, moveSeries, resizeFrame, common, ROTATE_CW, ROTATE_CCW, cx, cy,
-  newSeries, newFrame,
+  fillBetween, evenOut, matchSize, moveFrame, moveSeries, resizeFrame, common, cx, cy,
+  newSeries, newFrame, edgesOnScreen,
 } from './planner.js';
 import { api } from './api.js';
+import { mountScannerMap } from './scanner-map.js';
 
 const MODES = {
   single: ['One at a time', 'Draw a box around the first frame, then click on each next frame: it gets the same size and stays in line.'],
@@ -17,6 +19,96 @@ const MODES = {
   free: ['Free', 'Draw each frame with its own box, any size, anywhere. A click instead of a box repeats the previous size.'],
 };
 const NORMALS = { top: [0, -1], right: [1, 0], bottom: [0, 1], left: [-1, 0] };
+
+// One segment per piece of film found in the holder's windows (not linked: each
+// frame moves and resizes on its own; tick Keep in line / Same size to link them).
+function seriesFromPieces(pieces, colorFrom = 0) {
+  return pieces.map((pc, i) => {
+    const s = newSeries({ colorIndex: colorFrom + i, axis: pc.rects[0].h >= pc.rects[0].w ? 'vertical' : 'horizontal' });
+    s.lockAxis = false;
+    s.syncSize = false;
+    s.reverse = !!state.export.number_reverse;
+    s.window = pc.window;
+    let proto = null;
+    for (const r of pc.rects) {
+      const f = newFrame(r, proto?.params || defaultParams(pc.window), proto);
+      s.frames.push(f);
+      proto = proto || f;
+    }
+    return s;
+  });
+}
+
+async function findPieces(only = null) {
+  const wins = holderProfile().windows || [];
+  const { pieces } = await api.post('/api/find-frames', {
+    holder_id: state.holderId, film_type: state.filmType, film_types: wins.map((_, i) => slitFilm(i).filmType),
+  });
+  return only ? pieces.filter((pc) => only.includes(pc.window)) : pieces;
+}
+
+function windowOfSeries(s) {
+  const f = s.frames[0];
+  return f ? windowIndexOf(f.rect) : (s.window ?? null);
+}
+
+// New film in the holder (the next strips of the roll): the segments in those
+// windows are taken off the plan but keep their numbers, and the frames of the
+// new film, found in the same windows, carry on counting after them.
+// ``changed``: per window, whether the last preview saw other film there (null: can't tell).
+export async function newFilm({ changed = null, afterPreview = false } = {}) {
+  const wins = holderProfile().windows || [];
+  const two = wins.length >= 2;
+  const num = numbering();
+  const hint = changed?.map((c, i) => (c ? i : null)).filter((i) => i !== null) || [];
+  const where = hint.length ? hint.map((i) => `slit ${i + 1}`).join(' and ') : '';
+  const unsaved = state.series.map((s) => [s, s.frames.filter((f) => f.enabled && !f.saved).length]).filter(([, n]) => n);
+  const note = [
+    afterPreview ? `The film in ${where || 'the holder'} looks different from the last preview.` : 'Did you put the next strips of this roll in the holder?',
+    twoRolls()
+      ? 'NegaScan keeps counting each roll: new frames carry on after the ones taken out (next you can give the new film its roll number).'
+      : `NegaScan keeps counting: the new frames carry on from frame ${String(num.nextFrame).padStart(2, '0')}, and the frames taken out keep their numbers.`,
+    unsaved.length ? `Not saved yet: ${unsaved.map(([s, n]) => `${rangeOf(s)} (${n} frame${n === 1 ? '' : 's'})`).join(', ')}; they can't be scanned once the film is out.` : '',
+  ].filter(Boolean).join(' ');
+  const pick = two
+    ? [[[0], 'New film in slit 1', hint.length === 1 && hint[0] === 0], [[1], 'New film in slit 2', hint.length === 1 && hint[0] === 1],
+      [wins.map((_, i) => i), 'In both', hint.length > 1], ['same', 'Same film', afterPreview && !hint.length]]
+    : [[wins.map((_, i) => i), 'Yes, new film', true], ['same', 'Same film', false]];
+  const r = await choose('New film in the holder?', note, pick);
+  if (!r || r === 'same') return false;
+  const all = !two || r.length >= wins.length;
+  const out = state.series.filter((s) => all || r.includes(windowOfSeries(s)));
+  checkpoint();
+  retireSeries(out);
+  if (twoRolls()) {
+    // Same roll (the next strip of it): keep the number, frames carry on. Another roll: its own number.
+    const fields = r.map((w) => ({ name: `r${w}`, label: `Roll of the new film in slit ${w + 1}`, value: slitFilm(w).roll }));
+    const v = await dialog('Which roll?', fields, 'OK', 'Keep the number if it is the next strip of the same roll: its frames carry on counting. A new number starts that roll from frame 01.');
+    if (v) for (const w of r) if (v[`r${w}`]?.trim()) setSlit(w, { roll: v[`r${w}`].trim() });
+  }
+  let added = [];
+  if (wins.length && state.overview.available) {
+    try { added = seriesFromPieces(await findPieces(two ? r : null), state.series.length + state.earlier.length); } catch (e) { toast(e.message, true); }
+  }
+  state.series.push(...added);
+  if (added.length) select(added[0], added[0].frames[0]); else select(null);
+  emit('change');
+  emit('frame-edited');
+  const n = added.reduce((a, s) => a + s.frames.length, 0);
+  const first = numbering().first.get(added[0]?.id);
+  emit('film-slits');
+  toast(added.length
+    ? `New film: ${n} frame${n === 1 ? '' : 's'} found, numbered from ${String(first).padStart(2, '0')}. Check them on the Select page.`
+    : `New film: mark its frames on the Select page; they carry on from frame ${String(numbering().next(slitFilm(r[0] ?? 0).roll).frame).padStart(2, '0')}.`);
+  return true;
+}
+
+// Frames of a segment as a range, e.g. R01 F07–12.
+function rangeOf(s) {
+  const num = numbering();
+  const a = num.first.get(s.id) ?? 1, b = a + Math.max(1, s.frames.length) - 1;
+  return `R${rollOf(s)} F${String(a).padStart(2, '0')}–${String(b).padStart(2, '0')}`;
+}
 
 export function initSelectPage(view) {
   const root = document.getElementById('side-select');
@@ -41,9 +133,10 @@ export function initSelectPage(view) {
     const adding = state.tool === 'series';
     root.innerHTML = `
       <section>
-        <div class="title">Roll</div>
-        <div class="row"><label class="row">Roll number <input type="text" id="sl-roll" value="${esc(state.roll)}" size="6" spellcheck="false"></label>
-        <span class="muted">${total} frame${total === 1 ? '' : 's'}, ${included} included</span></div>
+        <div class="title">Film in the holder <span class="muted">${total} frame${total === 1 ? '' : 's'}, ${included} included</span></div>
+        <div id="sl-slits">${slitsHtml('roll')}</div>
+        ${earlierLine()}
+        <div class="row"><button class="small" id="sl-newfilm" title="You took strips out and put the next strips of this roll in: frames carry on counting">New film in the holder…</button></div>
       </section>
       <section>
         <div class="title">How to select</div>
@@ -57,9 +150,10 @@ export function initSelectPage(view) {
         ${adding ? `<div class="hint-live">${hintText()}</div>` : ''}
         ${holderProfile().windows?.length ? `<div class="row"><button id="sl-find" title="Find the frames on the film in each of the holder's windows, from the gaps between the pictures">Find frames in the windows</button></div>` : ''}
         ${stripChooser()}
+        ${holderProfile().windows?.length ? '<div id="sl-map"></div>' : ''}
       </section>
       <section class="tree">
-        <div class="title">R${esc(state.roll)} · ${state.series.length} segment${state.series.length === 1 ? '' : 's'}
+        <div class="title">${twoRolls() ? [...new Set(state.series.map(rollOf))].map((r) => `R${esc(r)}`).join(' + ') || `R${esc(state.roll)}` : `R${esc(state.roll)}`} · ${state.series.length} segment${state.series.length === 1 ? '' : 's'}
           ${state.series.length > 1 ? `<button class="link" id="sl-fold">${state.series.every((s) => s.collapsed) ? 'Expand all' : 'Collapse all'}</button>` : ''}</div>
         ${state.series.length ? '' : '<div class="empty">No frames yet. Choose how to select and press <b>Start selecting</b>.</div>'}
         <div id="sl-segments"></div>
@@ -67,7 +161,9 @@ export function initSelectPage(view) {
     const segs = root.querySelector('#sl-segments');
     for (const s of state.series) segs.appendChild(segment(s, sel));
     const $ = (q) => root.querySelector(q);
-    $('#sl-roll').addEventListener('change', (e) => { state.roll = e.target.value.trim() || '01'; emit('change'); });
+    mountScannerMap($('#sl-map'), view, { compact: true });
+    renderCard();
+    bindSlits($('#sl-slits'), render);
     for (const b of root.querySelectorAll('#sl-modes [data-m]')) {
       b.addEventListener('click', () => { state.selectMode = b.dataset.m; if (state.tool === 'series') setTool('series'); render(); });
     }
@@ -77,6 +173,14 @@ export function initSelectPage(view) {
     });
     $('#sl-done')?.addEventListener('click', () => setTool('select'));
     $('#sl-find')?.addEventListener('click', findFrames);
+    $('#sl-newfilm').addEventListener('click', () => newFilm());
+    $('#sl-reset-count')?.addEventListener('click', () => {
+      if (!confirm('Forget the segments taken out of the holder? Numbering starts again from 1 (numbers you typed stay).')) return;
+      checkpoint();
+      state.earlier = [];
+      for (const s of state.series) { delete s.no; delete s.start; }
+      emit('change');
+    });
     for (const b of root.querySelectorAll('#sl-focus [data-w]')) {
       b.addEventListener('click', () => { state.windowFocus = b.dataset.w === 'all' ? 'all' : +b.dataset.w; render(); emit('geometry'); });
     }
@@ -90,21 +194,30 @@ export function initSelectPage(view) {
     if (selRow && root.dataset.scrollTo === selRow.dataset.id) selRow.scrollIntoView({ block: 'nearest' });
   }
 
+  // Segments already taken out of the holder: the counter carries on after them.
+  function earlierLine() {
+    if (!state.earlier.length) return '';
+    const shown = state.earlier.map((e) => `R${e.roll ?? state.roll} F${String(e.first).padStart(2, '0')}–${String(e.last).padStart(2, '0')}${e.count && e.saved < e.count ? ` (${e.saved}/${e.count} saved)` : ''}`).join(', ');
+    const num = numbering();
+    const rolls = twoRolls() ? [...new Set(state.slits.map((x) => x.roll))] : [state.roll];
+    const next = rolls.map((r) => `${rolls.length > 1 ? `R${r} ` : ''}F${String(num.next(r).frame).padStart(2, '0')}`).join(', ');
+    return `<div class="row earlier"><span class="muted">Taken out: ${esc(shown)} · next ${esc(next)}</span>
+      <button class="link" id="sl-reset-count" title="Forget the segments taken out: numbering starts again from 1">Reset counter</button></div>`;
+  }
+
   // 35mm holder: show one film slit at a time (or both), magnified.
   function stripChooser() {
     const wins = holderProfile().windows || [];
     if (state.holderId !== '35mm' || wins.length < 2) return '';
     const f = state.windowFocus ?? 0;
-    const opts = [[0, 'Window 1'], [1, 'Window 2'], ['all', 'Both']];
+    const opts = [[0, 'Slit 1'], [1, 'Slit 2'], ['all', 'Both']];
     return `<div class="title sub">Show</div><div class="seg scope" id="sl-focus">${opts.map(([v, t]) => `<button data-w="${v}" class="${String(f) === String(v) ? 'on' : ''}">${t}</button>`).join('')}</div>`;
   }
 
   // The window (film slit) a frame lies in, for the 35mm holder.
   function windowOf(frame) {
-    const wins = holderProfile().windows || [];
-    const x = frame.rect.x + frame.rect.w / 2, y = frame.rect.y + frame.rect.h / 2;
-    const i = wins.findIndex((w) => x >= w.x && x <= w.x + w.w && y >= w.y && y <= w.y + w.h);
-    return i >= 0 && i < 2 ? i : null;
+    const i = windowIndexOf(frame.rect);
+    return i !== null && i < 2 ? i : null;
   }
 
   function hintText() {
@@ -124,7 +237,7 @@ export function initSelectPage(view) {
     const mirrorAll = common(series, (f) => !!f.mirror);
     const inc = series.frames.filter((f) => f.enabled).length;
     const head = `
-      <div class="strip-head"><button class="fold" data-act="fold" title="${series.collapsed ? 'Show' : 'Hide'} this segment's settings and frames">${series.collapsed ? '▸' : '▾'}</button><span class="dot"></span><span class="name">Segment ${n}</span>
+      <div class="strip-head"><button class="fold" data-act="fold" title="${series.collapsed ? 'Show' : 'Hide'} this segment's settings and frames">${series.collapsed ? '▸' : '▾'}</button><span class="dot"></span><span class="name">Segment ${n}${twoRolls() ? ` · R${esc(rollOf(series))}` : ''}</span>
         <span class="muted">${series.frames.length} frame${series.frames.length === 1 ? '' : 's'}${inc < series.frames.length ? `, ${inc} included` : ''}</span>
         <button class="small danger" data-act="delete" title="Remove this segment">&times;</button></div>`;
     if (series.collapsed) {
@@ -144,7 +257,8 @@ export function initSelectPage(view) {
         <label title="All frames: film loaded the wrong way round"><input type="checkbox" data-f="mirror" ${mirrorAll ? 'checked' : ''}> Mirror</label>
       </div>
       <div class="opt-row"><span class="muted">Top of all pictures</span>
-        <div class="seg mini">${['top', 'right', 'bottom', 'left'].map((u) => `<button data-up="${u}" class="${upAll === u ? 'on' : ''}">${arrow(u)}</button>`).join('')}</div></div>
+        <div class="seg mini">${edgesOnScreen(view.rotation).map((u) => `<button data-up="${u}" class="${upAll === u ? 'on' : ''}">${arrow(u)}</button>`).join('')}</div></div>
+      ${numberRow(series)}
       <div class="strip-actions">
         <button class="small" data-act="add" title="Add frames to this segment">+ Frames</button>
         <button class="small" data-act="fill" title="Place evenly spaced frames between the first and the last">Fill between…</button>
@@ -153,7 +267,9 @@ export function initSelectPage(view) {
       </div>
       <div class="frows"></div>`;
     const rows = el.querySelector('.frows');
-    series.frames.forEach((f, i) => rows.appendChild(frameRow(series, f, i, sel)));
+    const order = series.frames.map((f, i) => i);
+    if (series.reverse) order.reverse(); // listed by number
+    for (const i of order) rows.appendChild(frameRow(series, series.frames[i], i, sel));
     const box = el.querySelector('[data-f=mirror]');
     box.indeterminate = mirrorAll === null;
     box.addEventListener('change', (e) => { checkpoint(); for (const f of series.frames) f.mirror = e.target.checked; series.mirror = e.target.checked; changed(); });
@@ -164,13 +280,43 @@ export function initSelectPage(view) {
       if (series.syncSize) matchSize(series, selected()?.series === series ? selected().frame : series.frames[0]);
       changed();
     });
-    for (const b of el.querySelectorAll('[data-up]')) {
+    for (const b of el.querySelectorAll('.opt-row [data-up]')) {
       b.addEventListener('click', () => { checkpoint(); series.up = b.dataset.up; for (const f of series.frames) f.up = b.dataset.up; changed(); });
     }
+    for (const b of el.querySelectorAll('[data-rev]')) {
+      b.addEventListener('click', () => {
+        const rev = b.dataset.rev === '1';
+        if (!!series.reverse === rev) return;
+        checkpoint();
+        series.reverse = rev;
+        state.export.number_reverse = rev; // new segments follow the last choice
+        changed();
+      });
+    }
+    el.querySelector('[data-k=start]')?.addEventListener('change', (e) => {
+      checkpoint();
+      const v = parseInt(e.target.value, 10);
+      if (Number.isFinite(v) && v >= 0) series.start = v; else delete series.start;
+      changed();
+    });
     el.querySelector('.strip-actions').addEventListener('click', (e) => action(e.target.closest('button')?.dataset.act, series));
     el.querySelector('[data-act=delete]').addEventListener('click', () => action('delete', series));
     el.querySelector('[data-act=fold]').addEventListener('click', () => { series.collapsed = true; render(); });
     return el;
+  }
+
+  // Which way the frame numbers rise along a segment (as seen on screen), and its first number.
+  function numberRow(series) {
+    const n = series.frames.length;
+    if (!n) return '';
+    const a = series.frames[0].rect, b = series.frames[n - 1].rect;
+    const [u, v] = n > 1 ? view.rot(cx(b) - cx(a), cy(b) - cy(a)) : view.rot(...(series.axis === 'horizontal' ? [1, 0] : [0, 1]));
+    const fwd = Math.abs(u) > Math.abs(v) ? (u > 0 ? '▶' : '◀') : (v > 0 ? '▼' : '▲');
+    const back = { '▶': '◀', '◀': '▶', '▼': '▲', '▲': '▼' }[fwd];
+    const first = numbering().first.get(series.id);
+    return `<div class="opt-row"><span class="muted" title="Which way the frame numbers rise along this segment, as seen on screen">Numbers rise</span>
+      <div class="seg mini">${[['0', fwd], ['1', back]].map(([r, t]) => `<button data-rev="${r}" class="${String(+!!series.reverse) === r ? 'on' : ''}" title="${r === '1' ? 'From the other end' : 'In the order the frames were marked'}">${t}</button>`).join('')}</div>
+      <label class="row" title="Number of this segment's first frame (empty: carry on from the segment before)">from <input class="fno" data-k="start" value="${Number.isFinite(series.start) ? series.start : ''}" placeholder="${String(first).padStart(2, '0')}" inputmode="numeric"></label></div>`;
   }
 
   async function findFrames() {
@@ -178,21 +324,10 @@ export function initSelectPage(view) {
     const n = state.series.reduce((a, s) => a + s.frames.length, 0);
     if (n && !confirm(`Replace the ${n} marked frame${n === 1 ? '' : 's'} with the frames found in the windows?`)) return;
     try {
-      const { pieces } = await api.post('/api/find-frames', { holder_id: state.holderId, film_type: state.filmType });
+      const pieces = await findPieces();
       if (!pieces.length) return toast('No frames found in the windows. Is the film in the holder, and the preview up to date?', true);
       checkpoint();
-      state.series = pieces.map((pc, i) => {
-        const s = newSeries({ colorIndex: i, axis: pc.rects[0].h >= pc.rects[0].w ? 'vertical' : 'horizontal' });
-        s.lockAxis = true;
-        s.syncSize = true;
-        let proto = null;
-        for (const r of pc.rects) {
-          const f = newFrame(r, proto?.params || defaultParams(), proto);
-          s.frames.push(f);
-          proto = proto || f;
-        }
-        return s;
-      });
+      state.series = seriesFromPieces(pieces, state.earlier.length);
       state.tool = 'select';
       emit('tool');
       select(state.series[0], state.series[0].frames[0]);
@@ -210,18 +345,10 @@ export function initSelectPage(view) {
     row.innerHTML = `
       <div class="frow-main">
         <input type="checkbox" data-k="enabled" ${f.enabled ? 'checked' : ''} title="Include this frame">
-        <span class="fid">R${esc(state.roll)}-S${seriesNumber(series)}-F</span><input class="fno" data-k="number" value="${esc(frameNo(f, i))}" title="Frame number (as printed on the film, e.g. 12A)">
-        <button class="small" data-act="rotl" title="Turn the picture left">⟲</button>
-        <span class="up" title="Top of the picture">${arrow(f.up)}</span>
-        <button class="small" data-act="rotr" title="Turn the picture right">⟳</button>
+        <span class="fid">R${esc(rollOf(series))}-F</span><input class="fno" data-k="number" value="${esc(frameNo(f, i, series))}" title="Frame number (as printed on the film, e.g. 12A)">
+        ${upArrows(f.up)}
         <button class="small" data-act="adjust" title="Adjust this frame">Adjust</button>
         <button class="small danger" data-act="remove" title="Remove this frame">&times;</button>
-      </div>
-      <div class="frow-size">
-        <label>W <input type="number" step="0.1" min="2" data-k="w" value="${r.w}"></label>
-        <label>H <input type="number" step="0.1" min="2" data-k="h" value="${r.h}"></label>
-        <label>X <input type="number" step="0.1" data-k="x" value="${r.x}"></label>
-        <label>Y <input type="number" step="0.1" data-k="y" value="${r.y}"></label>
       </div>`;
     row.addEventListener('click', (e) => {
       if (e.target.closest('input, button')) return;
@@ -231,11 +358,55 @@ export function initSelectPage(view) {
     row.querySelector('[data-k=number]').addEventListener('change', (e) => {
       checkpoint();
       const v = e.target.value.trim();
-      f.number = v === String(i + 1).padStart(2, '0') ? '' : v;
+      f.number = v === autoFrameNo(series, i) ? '' : v;
       emit('change');
     });
+    wireUp(row, f);
+    row.querySelector('[data-act=adjust]').addEventListener('click', () => { select(series, f); emit('goto', 'adjust'); });
+    row.querySelector('[data-act=remove]').addEventListener('click', () => removeFrame(series, f));
+    return row;
+  }
+
+  function changed() { emit('change'); emit('frame-edited'); }
+
+  // Top of the picture: four arrows (as seen on screen), the current one lit.
+  function upArrows(up) {
+    return `<div class="seg mini ups" title="Which edge is the top of the picture">${edgesOnScreen(view.rotation).map((u) =>
+      `<button data-up="${u}" class="${(up || 'top') === u ? 'on' : ''}">${arrow(u)}</button>`).join('')}</div>`;
+  }
+
+  function wireUp(el, f) {
+    for (const b of el.querySelectorAll('.ups [data-up]')) {
+      b.addEventListener('click', (e) => { e.stopPropagation(); checkpoint(); f.up = b.dataset.up; changed(); });
+    }
+  }
+
+  // The selected frame's details, floating on the preview: size, position, top, include.
+  function renderCard() {
+    const card = document.getElementById('frame-card');
+    if (!card) return;
+    const s = selected();
+    if (state.page !== 'select' || !s) { card.classList.add('hidden'); return; }
+    const { series, frame: f, index } = s;
+    const r = f.rect;
+    card.classList.remove('hidden');
+    card.innerHTML = `
+      <div class="fc-head"><b>${esc(frameLabel(series, index))}</b>
+        <label class="row"><input type="checkbox" data-k="enabled" ${f.enabled ? 'checked' : ''}> Include</label>
+        <button class="small" data-act="close" title="Hide (select no frame)">×</button></div>
+      <div class="fc-grid">
+        <label>W <input type="number" step="0.1" min="2" data-k="w" value="${r.w}"></label>
+        <label>H <input type="number" step="0.1" min="2" data-k="h" value="${r.h}"></label>
+        <label>X <input type="number" step="0.1" data-k="x" value="${r.x}"></label>
+        <label>Y <input type="number" step="0.1" data-k="y" value="${r.y}"></label>
+      </div>
+      <div class="row"><span class="muted">Top</span>${upArrows(f.up)}<button class="small" data-act="adjust">Adjust</button></div>`;
+    card.querySelector('[data-k=enabled]').addEventListener('change', (e) => { checkpoint(); f.enabled = e.target.checked; emit('change'); });
+    card.querySelector('[data-act=close]').addEventListener('click', () => select(null));
+    card.querySelector('[data-act=adjust]').addEventListener('click', () => emit('goto', 'adjust'));
+    wireUp(card, f);
     for (const k of ['w', 'h', 'x', 'y']) {
-      row.querySelector(`[data-k=${k}]`).addEventListener('change', (e) => {
+      card.querySelector(`[data-k=${k}]`).addEventListener('change', (e) => {
         checkpoint();
         const v = +e.target.value;
         if (k === 'w' || k === 'h') {
@@ -248,14 +419,7 @@ export function initSelectPage(view) {
         changed();
       });
     }
-    row.querySelector('[data-act=rotl]').addEventListener('click', () => { checkpoint(); f.up = ROTATE_CCW[f.up || 'top']; changed(); });
-    row.querySelector('[data-act=rotr]').addEventListener('click', () => { checkpoint(); f.up = ROTATE_CW[f.up || 'top']; changed(); });
-    row.querySelector('[data-act=adjust]').addEventListener('click', () => { select(series, f); emit('goto', 'adjust'); });
-    row.querySelector('[data-act=remove]').addEventListener('click', () => removeFrame(series, f));
-    return row;
   }
-
-  function changed() { emit('change'); emit('frame-edited'); }
 
   async function action(act, series) {
     if (!act) return;
@@ -332,12 +496,17 @@ export function initSelectPage(view) {
   });
   on('tool', render);
   on('holder-profile', () => { if (state.page === 'select') render(); });
+  on('film-profiles', () => { if (state.page === 'select') render(); });
   on('geometry', () => {
     const s = selected();
-    if (!s) return;
-    const row = root.querySelector(`.frow[data-id="${s.frame.id}"]`);
-    if (row) for (const k of ['w', 'h', 'x', 'y']) row.querySelector(`[data-k=${k}]`).value = s.frame.rect[k];
+    const card = document.getElementById('frame-card');
+    if (!s || !card || card.classList.contains('hidden')) return;
+    for (const k of ['w', 'h', 'x', 'y']) {
+      const inp = card.querySelector(`[data-k=${k}]`);
+      if (inp && document.activeElement !== inp) inp.value = s.frame.rect[k];
+    }
   });
+  on('page', (p) => { if (p !== 'select') renderCard(); });
 
   // Keyboard shortcuts (Select page).
   window.addEventListener('keydown', (e) => {

@@ -6,15 +6,26 @@
 
 import {
   state, emit, on, holder, select, selected, filmArea, defaultParams, seriesNumber, findSeries, checkpoint, holderProfile, frameNo,
+  shortLabel, twoRolls, slitFilm, windowIndexOf,
 } from './state.js';
+
+// "Slit 2", or "Slit 2 · R02 B&W" when the slits hold different rolls.
+function slitLabel(i) {
+  if (!twoRolls()) return `Slit ${i + 1}`;
+  const f = slitFilm(i);
+  return `Slit ${i + 1} · R${f.roll} ${{ color_negative: 'colour', bw_negative: 'B&W', slide: 'slide' }[f.filmType] || ''}`;
+}
 import {
   hitFrame, newSeries, newFrame, nextFrameRect, moveFrame, moveSeries, resizeFrame, cx, cy,
   setViewRotation,
 } from './planner.js';
 import { api } from './api.js';
 import { windowsBox } from './page-preview.js';
+import { windowEnds, isSlit } from './scanner-map.js';
 
 const HANDLE = 8; // px
+// Calibration samples (Calibration page): pictures, bare glass, the gap between frames.
+const PICKS = { film: ['film', '#e0893a'], bare: ['no film', '#4fa3ff'], gap: ['gap', '#57b67a'] };
 
 export class CanvasView {
   constructor(canvas) {
@@ -95,7 +106,7 @@ export class CanvasView {
     let V = boxes[0].v0;
     return show.map((w, i) => {
       const b = boxes[i];
-      const panel = { src: w, su: U0 - b.u0, sv: V - b.v0, label: `Window ${wins.indexOf(w) + 1}` };
+      const panel = { src: w, su: U0 - b.u0, sv: V - b.v0, label: slitLabel(wins.indexOf(w)) };
       V += b.vh + GAP;
       return panel;
     });
@@ -250,7 +261,9 @@ export class CanvasView {
     const ov = state.overview;
     if (!ov.available) { this.img = null; this.imgKey = ''; this.draw(); return; }
     const mode = state.viewMode === 'raw' ? 'raw' : state.filmType;
-    const key = `${ov.stamp}|${mode}`;
+    // Two rolls in the holder: each slit is shown as its own film.
+    const modes = twoRolls() && mode !== 'raw' ? (holderProfile().windows || []).map((_, i) => slitFilm(i).filmType).join(',') : '';
+    const key = `${ov.stamp}|${mode}|${modes}`;
     if (key === this.imgKey) { if (refit) this.fit(); return; }
     this.imgKey = key;
     const img = new Image();
@@ -259,7 +272,7 @@ export class CanvasView {
       this.img = img;
       if (refit) this.fit(); else this.draw();
     };
-    img.src = api.overviewUrl(mode, ov.stamp);
+    img.src = api.overviewUrl(mode, ov.stamp) + (modes ? `&modes=${modes}&holder_id=${encodeURIComponent(state.holderId)}` : '');
   }
 
   addingSeries() {
@@ -290,7 +303,7 @@ export class CanvasView {
       return;
     }
     if (state.tool === 'series') { this.drag = { type: 'place', start: p, cur: p }; return; }
-    if (state.tool === 'base' || state.tool === 'area') { this.drag = { type: state.tool, start: p, cur: p }; return; }
+    if (state.tool === 'base' || state.tool === 'area' || state.tool === 'pick') { this.drag = { type: state.tool, start: p, cur: p }; return; }
     const h = p.outside ? null : this.hitHandle(p);
     if (h && this.shown(h.frame?.rect || { x: p.x, y: p.y, w: 0, h: 0 })) {
       checkpoint();
@@ -316,7 +329,7 @@ export class CanvasView {
       this.ox = d.ox + (p.sx - d.sx);
       this.oy = d.oy + (p.sy - d.sy);
       if (Math.abs(p.sx - d.sx) + Math.abs(p.sy - d.sy) > 3) d.click = false;
-    } else if (d?.type === 'place' || d?.type === 'base' || d?.type === 'area') {
+    } else if (d?.type === 'place' || d?.type === 'base' || d?.type === 'area' || d?.type === 'pick') {
       d.cur = p;
     } else if (d?.type === 'move') {
       const dx = p.x - d.last.x;
@@ -354,6 +367,10 @@ export class CanvasView {
     } else if (d.type === 'area') {
       const r = normRect(d.start, p);
       if (r.w > 5 && r.h > 5) emit('area-drawn', roundRect(r));
+    } else if (d.type === 'pick' && state.pickKind) {
+      const r = normRect(d.start, p);
+      if (r.w < 0.5 || r.h < 0.5) { r.x -= 1; r.y -= 1; r.w = 2; r.h = 2; } // a click: a 2 mm box
+      emit('sample-picked', { kind: state.pickKind, rect: roundRect(r) });
     } else if (d.type === 'move' || d.type === 'resize') {
       emit('change');
       emit('frame-edited');
@@ -382,12 +399,13 @@ export class CanvasView {
     checkpoint();
     if (!series) {
       series = newSeries({ colorIndex: state.series.length, axis: 'vertical' });
+      series.reverse = !!state.export.number_reverse;
       state.series.push(series);
       state.addingTo = series.id;
       if (state.selectMode === 'free') series.lockAxis = false;
     }
     const proto = series.frames[series.frames.length - 1] || state.newFrameDefaults || null;
-    const f = newFrame(rect, proto?.params || defaultParams(), proto);
+    const f = newFrame(rect, proto?.params || defaultParams(windowIndexOf(rect)), proto);
     series.frames.push(f);
     select(series, f);
     emit('change');
@@ -482,13 +500,15 @@ export class CanvasView {
       }
     }
     this.paintWindows(ctx);
+    this.paintEnds(ctx);
     const sel = selected();
-    if (state.page !== 'preview') for (const series of state.series) this.paintSeries(ctx, series, sel);
+    if (state.page !== 'preview' && state.page !== 'calibration') for (const series of state.series) this.paintSeries(ctx, series, sel);
     if (state.tool === 'series') this.paintPlacement(ctx);
-    for (const t of ['base', 'area']) {
+    if (state.page === 'calibration') this.paintPicks(ctx);
+    for (const t of ['base', 'area', 'pick']) {
       if (this.drag?.type !== t) continue;
       const [x, y, w, h] = this.rectToScreen(normRect(this.drag.start, this.drag.cur));
-      ctx.strokeStyle = t === 'area' ? '#57b67a' : '#fff';
+      ctx.strokeStyle = t === 'area' ? '#57b67a' : t === 'pick' ? (PICKS[state.pickKind]?.[1] || '#fff') : '#fff';
       ctx.setLineDash([4, 3]);
       ctx.lineWidth = 1.5;
       ctx.strokeRect(x, y, w, h);
@@ -496,20 +516,78 @@ export class CanvasView {
     }
   }
 
+  // Start / End chips at the ends of each slit on screen, matching the map
+  // on the Preview page (scanner-map.js): Start is the end shown first.
+  paintEnds(ctx) {
+    if (state.page !== 'preview' && state.page !== 'select') return;
+    const labelled = this.panels?.[0]?.label;
+    const wins = (labelled ? this.panels.map((p) => p.src) : (state.page === 'preview' ? holderProfile().windows || [] : [])).filter(isSlit);
+    if (!wins.length) return;
+    ctx.font = 'bold 10px sans-serif';
+    for (const w of wins) {
+      const ends = windowEnds(w, (x, y) => this.rot(x, y));
+      ends.forEach(([x, y], k) => {
+        const [sx, sy] = this.toScreen(x, y);
+        const [ox, oy] = this.toScreen(...ends[1 - k]);
+        const len = Math.hypot(sx - ox, sy - oy) || 1;
+        const nx = (sx - ox) / len, ny = (sy - oy) / len; // outwards
+        const text = k === 0 ? 'START' : 'END';
+        const tw = ctx.measureText(text).width + 8;
+        const along = Math.abs(nx) > Math.abs(ny);
+        // Just inside the slit's end, so it never covers the next slit's label.
+        const cxp = sx - nx * (along ? tw / 2 + 4 : 0);
+        const cyp = sy - ny * (along ? 0 : 12);
+        ctx.fillStyle = k === 0 ? '#4fa3ff' : 'rgba(15,16,18,0.8)';
+        ctx.strokeStyle = '#4fa3ff';
+        ctx.lineWidth = 1;
+        ctx.fillRect(cxp - tw / 2, cyp - 8, tw, 16);
+        ctx.strokeRect(cxp - tw / 2 + 0.5, cyp - 7.5, tw - 1, 15);
+        ctx.fillStyle = k === 0 ? '#0d1520' : '#9cc8ff';
+        ctx.textAlign = 'center';
+        ctx.fillText(text, cxp, cyp + 4);
+        ctx.textAlign = 'left';
+      });
+    }
+  }
+
+  // Calibration samples picked so far, each in its colour with its name.
+  paintPicks(ctx) {
+    ctx.lineWidth = 2;
+    ctx.font = 'bold 12px sans-serif';
+    for (const [kind, r] of Object.entries(state.picks || {})) {
+      if (!r || !PICKS[kind]) continue;
+      const [name, color] = PICKS[kind];
+      const [x, y, w, h] = this.rectToScreen(r);
+      ctx.strokeStyle = color;
+      ctx.fillStyle = color + '33';
+      ctx.fillRect(x, y, w, h);
+      ctx.strokeRect(x, y, w, h);
+      const tw = ctx.measureText(name).width;
+      ctx.fillStyle = color;
+      ctx.fillRect(x, y - 16, tw + 8, 16);
+      ctx.fillStyle = '#111';
+      ctx.fillText(name, x + 4, y - 4);
+    }
+  }
+
   // The holder's film windows: everything else is dimmed (strongly on the
   // Preview page, lightly elsewhere) so only the rows of pictures stand out.
+  // On the Calibration page nothing is dimmed: bare glass may be picked anywhere.
   paintWindows(ctx) {
     const p = holderProfile();
     const wins = p.windows?.length ? p.windows : (state.page === 'preview' && p.area ? [p.area] : []);
     if (!wins.length) return;
     if (this.panels?.[0]?.label) return; // the windows are the panels: nothing around them is shown
-    const [vx, vy, vw, vh] = this.rectToScreen(this.viewArea());
-    ctx.fillStyle = state.page === 'preview' ? 'rgba(0,0,0,0.55)' : 'rgba(0,0,0,0.35)';
-    ctx.beginPath();
-    ctx.rect(vx, vy, vw, vh);
-    for (const w of wins) ctx.rect(...this.rectToScreen(w));
-    ctx.fill('evenodd');
-    if (state.page !== 'preview') return;
+    const outline = state.page === 'preview' || state.page === 'calibration';
+    if (state.page !== 'calibration') {
+      const [vx, vy, vw, vh] = this.rectToScreen(this.viewArea());
+      ctx.fillStyle = state.page === 'preview' ? 'rgba(0,0,0,0.55)' : 'rgba(0,0,0,0.35)';
+      ctx.beginPath();
+      ctx.rect(vx, vy, vw, vh);
+      for (const w of wins) ctx.rect(...this.rectToScreen(w));
+      ctx.fill('evenodd');
+    }
+    if (!outline) return;
     ctx.strokeStyle = '#57b67a';
     ctx.setLineDash([6, 4]);
     ctx.lineWidth = 1.5;
@@ -569,7 +647,6 @@ export class CanvasView {
   }
 
   paintSeries(ctx, series, sel) {
-    const n = seriesNumber(series);
     series.frames.forEach((f, i) => {
       if (!this.shown(f.rect)) return;
       const [x, y, w, h] = this.rectToScreen(f.rect);
@@ -587,7 +664,7 @@ export class CanvasView {
       ctx.strokeRect(x, y, w, h);
       ctx.setLineDash([]);
       this.paintTop(ctx, f, isSel ? '#ffffff' : series.color);
-      const label = `S${n}·F${frameNo(f, i)}`;
+      const label = shortLabel(series, i);
       ctx.font = `${Math.max(10, Math.min(13, this.scale * 3))}px sans-serif`;
       const tw = ctx.measureText(label).width;
       ctx.fillStyle = isSel ? '#ffffff' : series.color;

@@ -40,6 +40,7 @@ export const api = {
   list: (kind) => request('GET', `/api/${kind}`),
   load: (kind, name) => request('GET', `/api/${kind}/${encodeURIComponent(name)}`),
   save: (kind, name, data) => request('PUT', `/api/${kind}/${encodeURIComponent(name)}`, data),
+  del: (kind, name) => request('DELETE', `/api/${kind}/${encodeURIComponent(name)}`),
   filename: (template, fields) => request('POST', '/api/filename', { template, fields }),
 };
 

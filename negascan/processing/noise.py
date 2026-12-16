@@ -30,16 +30,31 @@ def _highpass(v: np.ndarray, axis: int | None = None) -> np.ndarray:
     return v - np.apply_along_axis(lambda r: np.convolve(r, k, mode="same"), axis, v)
 
 
-def _pattern_ratio(hp: np.ndarray, mask: np.ndarray, axis: int) -> float:
-    """How much stronger the per-line average is than random noise would give (about 1 = no pattern)."""
-    n = mask.sum(axis=axis)
-    total = np.where(mask, hp, 0.0).sum(axis=axis)
-    keep = n >= 16
-    if keep.sum() < 8:
-        return 1.0
-    sigma = float(np.std(hp[mask])) + 1e-9
-    z = total[keep] / np.sqrt(n[keep])
-    return float(np.std(z) / sigma)
+def _line_pattern(hp: np.ndarray, tiles: list[tuple[int, int]], tile: int, m: int, axis: int) -> float:
+    """How much stronger the average along each line is than random noise would give
+    (about 1 = no pattern). ``axis=0``: columns (vertical streaks); ``axis=1``: rows (banding).
+
+    Only structure that repeats in flat areas far apart along the same lines
+    counts, as a streak from the sensor runs down the whole frame. Grain, the
+    lamp's texture and the scanner's own smoothing make neighbouring pixels
+    alike, so averaging down a column inside one patch does not cancel them,
+    and a test on single patches mistakes them for streaks.
+    """
+    groups: dict[int, list[tuple[int, np.ndarray, float]]] = {}
+    for y, x in tiles:
+        t = hp[y + m : y + tile - m, x + m : x + tile - m]
+        prof = t.mean(axis=axis)
+        key, pos = (x, y) if axis == 0 else (y, x)
+        groups.setdefault(key, []).append((pos, prof - prof.mean(), float(np.var(t))))
+    prods, var = [], []
+    for g in groups.values():
+        for i, (pa, a, va) in enumerate(g):
+            var.append(va)
+            prods += [float(np.mean(a * b)) for pb, b, _ in g[i + 1:] if abs(pa - pb) >= 2 * tile]
+    if len(prods) < 3 or not var:
+        return 1.0  # too few flat areas along the same lines to tell
+    pattern = max(0.0, float(np.mean(prods)))  # power of what repeats along the lines
+    return float(np.sqrt(1 + (tile - 2 * m) * pattern / (float(np.mean(var)) + 1e-12)))
 
 
 def flat_tiles(lum: np.ndarray, tile: int, keep: float = 0.15) -> list[tuple[int, int]]:
@@ -89,16 +104,15 @@ def check(raw: np.ndarray, params: ProcessingParams, dpi: float) -> dict:
         }
         out_stats[name] = round(float(np.median(on)) * 255, 2) if on else None
 
-    # Fixed patterns, measured only inside the flat tiles (edges in the
-    # picture would otherwise look like streaks): average the high-passed
-    # luminance down each column (or along each row). Random noise averages
-    # away by sqrt(n); a pattern repeated in every line does not.
+    # Fixed patterns, measured only inside flat tiles (edges in the picture
+    # would otherwise look like streaks): average the high-passed luminance
+    # down each column (or along each row) of a tile, and compare tiles far
+    # apart on the same columns (rows). A pattern repeated in every line
+    # agrees between them; noise and grain do not.
     m = 3  # stay clear of the 5-pixel filter's reach into neighbouring detail
-    mask = np.zeros(lum.shape, bool)
-    for y, x in tiles:
-        mask[y + m : y + tile - m, x + m : x + tile - m] = True
-    col_ratio = _pattern_ratio(_highpass(lum, axis=1), mask, axis=0)
-    row_ratio = _pattern_ratio(_highpass(lum, axis=0), mask, axis=1)
+    line_tiles = flat_tiles(lum, tile, keep=0.3)
+    col_ratio = _line_pattern(_highpass(lum, axis=1), line_tiles, tile, m, axis=0)
+    row_ratio = _line_pattern(_highpass(lum, axis=0), line_tiles, tile, m, axis=1)
 
     worst = min(raw_stats, key=lambda k: raw_stats[k]["snr"])
     verdict = []

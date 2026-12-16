@@ -113,3 +113,39 @@ function pick(o, keys) {
   for (const k of keys) if (o[k] !== undefined && o[k] !== null && o[k] !== '') out[k] = o[k];
   return out;
 }
+
+// -- Noise removal -----------------------------------------------------------
+// Each level scans the frame several times and averages the passes; after each
+// pass NegaScan measures the random noise left (from how the passes differ) and
+// stops once it is below the level's goal. The goal is measured on 2400 ppi
+// pixels of film, so a level means the same at any resolution.
+export function noiseLevels() { return state.config?.noise_levels || {}; }
+export function noiseOrder() { return state.config?.noise_order || ['off']; }
+export function noiseLabel(name) { return name === 'custom' ? 'Custom' : noiseLevels()[name]?.label || 'Off'; }
+export function pct(v) { return v == null ? '' : `${(v * 100).toFixed(1)}%`; }
+
+export function noiseButtons(id, current) {
+  const btn = (k, label, tip) => `<button data-n="${k}" class="${current === k ? 'on' : ''}" title="${tip}">${label}</button>`;
+  return `<div class="seg scope presets" id="${id}">${noiseOrder().map((k) => {
+    const n = noiseLevels()[k] || {};
+    return btn(k, noiseLabel(k), n.target ? `Scan until the noise is below ${pct(n.target)}, up to ${n.max_passes} passes` : 'No extra passes');
+  }).join('')}${btn('custom', 'Custom', 'Your own noise goal and most passes')}</div>`;
+}
+
+export function applyNoise(name) {
+  const e = state.export;
+  e.noise = name;
+  const n = noiseLevels()[name];
+  if (n) { e.noise_target = n.target; e.max_passes = n.max_passes || e.max_passes; }
+  if (name === 'custom') {
+    e.noise_target = e.noise_target || 0.02;
+    e.max_passes = e.max_passes || 6;
+  }
+}
+
+// What an export sends: the goal (null = off) and the most passes.
+export function noiseSettings() {
+  const e = state.export;
+  if (!e.noise || e.noise === 'off' || !e.noise_target) return { noise: 'off', noise_target: null, max_passes: +e.max_passes || 6 };
+  return { noise: e.noise, noise_target: +e.noise_target, max_passes: Math.max(2, +e.max_passes || 6) };
+}

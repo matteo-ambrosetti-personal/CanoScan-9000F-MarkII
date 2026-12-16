@@ -75,8 +75,16 @@ def _serve(app, port: int):
 
 
 def main(argv: list[str] | None = None) -> None:
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["--ica-helper"]:
+        # The app binary started again as the process that talks to the
+        # scanner's macOS driver (see scanner/ica_helper.py): no window.
+        from .scanner.ica_helper import main as helper_main
+
+        sys.exit(helper_main(argv[1:]))
     ap = argparse.ArgumentParser(prog="NegaScan")
-    ap.add_argument("--backend", choices=["auto", "sane", "mock"], default="auto")
+    ap.add_argument("--backend", choices=["auto", "canon", "sane", "mock"], default="auto",
+                    help="auto: the scanner's own macOS driver, SANE if it finds no scanner")
     ap.add_argument("--port", type=int, default=0, help="0 picks a free port")
     ap.add_argument("--headless", action="store_true", help="serve only, no window (for testing)")
     ap.add_argument("--doctor", action="store_true", help="print the scanner setup report and exit")
@@ -84,8 +92,11 @@ def main(argv: list[str] | None = None) -> None:
     args, _ = ap.parse_known_args(argv)
 
     if args.doctor:
+        from .scanner import ica
         from .scanner.sane_cli import doctor
 
+        if ica.available():
+            print("== macOS driver (Image Capture)\n" + ica.doctor() + "\n\n== SANE")
         print(doctor())
         return
 

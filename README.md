@@ -49,8 +49,10 @@ Export**.
 
 Download **NegaScan-mac-arm64.dmg** from the
 [latest release](https://github.com/matteo-ambrosetti-personal/CanoScan-9000F-MarkII/releases/latest),
-open it and drag NegaScan to Applications. Everything is inside the app, including the scanner
-driver, so there is nothing else to install.
+open it and drag NegaScan to Applications. Everything is inside the app, including a scanner
+driver (SANE), so there is nothing else to install. If Canon's scanner software is installed,
+NegaScan uses Canon's own driver instead, which gives cleaner film scans (see
+[Scanner driver on the Mac](#scanner-driver-on-the-mac-canons-own-through-image-capture)).
 
 The app is not signed with a paid Apple Developer account, so the first time you open it macOS
 blocks it: click Done, then in System Settings > Privacy & Security click **Open Anyway** next to
@@ -262,6 +264,42 @@ size, the scan time (a guess until NegaScan has timed a scan at that resolution 
 scanner) and the memory a frame needs. A 35mm frame at 9600 dpi is 13606 × 9071 pixels and
 needs about 2.5 GB of memory while it is processed. Exports check the free disk space first.
 
+## Scanner driver on the Mac: Canon's own, through Image Capture
+
+On a Mac NegaScan scans through the scanner's own macOS driver (Canon's "IJScanner4" Image
+Capture driver, installed with Canon's scanner software) when it finds the scanner there, and
+falls back to the bundled SANE driver when it does not. Start it with `--backend sane` to use
+SANE anyway, or `--backend canon` to use only Canon's driver.
+
+Why: SANE drives the 9000F Mark II's film unit at its default exposure, so even the clearest
+film uses only about a fifth of the sensor's range and dense negatives come out noisy. Canon's
+driver raises the exposure for film itself, as Canon's ScanGear and VueScan do (VueScan's log
+shows it setting the scanner's gain to 4x for B/W negatives). On the same B/W negative at
+2400 dpi (December 2026) the pixel-level noise measured:
+
+| Driver | Pixel-level noise |
+|---|---|
+| Canon's driver, one pass | 0.0059 to 0.0064 |
+| VueScan, one pass at 4x exposure | 0.0052 |
+| SANE, two passes at 4800 dpi averaged down to 2400 | 0.0098 |
+
+Canon's driver gives up to 9600 dpi and 16 bits per channel on film. NegaScan asks it for the
+plain (not inverted) film, with sharpening off, and undoes the tone curve the driver applies
+(the gamma curve in the file's colour profile), so the data NegaScan works on is linear as
+before and the inversion still happens in NegaScan. Because the driver picks the exposure for
+each scan, every frame scan is brought to the overview's gain before the film base and levels
+measured on the overview are applied (the factor is in the settings file as `gain_matched`).
+
+Positions are measured from the corner of the film unit's lit area (about 70 x 242 mm), not
+from the corner of the whole glass as with SANE, so the holder profile is kept apart
+(`holders-ica.json`): do **Holder setup** once with the Canon driver. SANE's profile stays as it
+was for when you switch back.
+
+`negascan doctor` (or `NegaScan --doctor` for the app) also reports what the Canon driver
+offers. The helper that talks to it can be run by hand:
+`python -m negascan.scanner.ica_helper list` / `caps` / `scan --dpi 2400 --x 10 --y 20 --w 24
+--h 36 --depth 16 --out ~/Desktop`.
+
 ## Noise and calibration
 
 Where the coloured specks in smooth areas (sky) come from, and what NegaScan does about each:
@@ -310,6 +348,9 @@ noise it has and what to change.
   2400 (High) keeps all the real detail with less noise; 120 film is usually best at 1200 to
   2400 dpi.
 - Infrared dust removal (FARE) is not supported.
+- On a Mac with Canon's driver, the scanner sets the film exposure itself (see
+  [Scanner driver on the Mac](#scanner-driver-on-the-mac-canons-own-through-image-capture)): one
+  pass is about as clean as several SANE passes, so fewer noise-removal passes are needed.
 
 ## Files
 

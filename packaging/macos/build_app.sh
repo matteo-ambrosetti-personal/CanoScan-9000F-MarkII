@@ -36,6 +36,9 @@ pyinstaller --noconfirm --clean --windowed \
   --add-data "$BUILD/sane/etc:sane/etc" \
   --collect-submodules uvicorn \
   --collect-all webview \
+  --collect-all ImageCaptureCore \
+  --collect-all imagecodecs \
+  --hidden-import negascan.scanner.ica_helper \
   --exclude-module tkinter \
   "$ROOT/packaging/macos/launcher.py"
 

@@ -1,14 +1,15 @@
-import { state, emit, on, toast, dialog, checkpoint, defaultParams, holderProfile } from './state.js';
+import { state, emit, on, toast, dialog, checkpoint, defaultParams, holderProfile, twoRolls, DEFAULT_TEMPLATE, OLD_TEMPLATES } from './state.js';
 import { api, desktop } from './api.js';
 import { CanvasView } from './canvas-view.js';
 import { migrateStrip, newSeries, normalizeFrame, setViewRotation } from './planner.js';
 import { initFilmstrip } from './filmstrip.js';
 import { initSteps } from './steps.js';
 import { initPreviewPage } from './page-preview.js';
+import { initCalibrationPage } from './page-calibration.js';
 import { initSelectPage } from './page-select.js';
 import { initAdjustPage } from './page-adjust.js';
 import { initExportPage } from './page-export.js';
-import { applyPreset, fitToScanner } from './quality.js';
+import { applyPreset, applyNoise, fitToScanner } from './quality.js';
 import './thumbs.js';
 
 const $ = (id) => document.getElementById(id);
@@ -52,7 +53,7 @@ async function loadCaps() {
 }
 
 function goto(page) {
-  if (!['preview', 'select', 'adjust', 'export'].includes(page)) return;
+  if (!['calibration', 'preview', 'select', 'adjust', 'export'].includes(page)) return;
   if (state.tool !== 'select' && page !== state.page) { state.tool = 'select'; state.addingTo = null; emit('tool'); }
   state.page = page;
   document.body.className = `page-${page}`;
@@ -65,7 +66,10 @@ function serialize(withParams = true) {
     holderId: state.holderId,
     filmType: state.filmType,
     roll: state.roll,
+    slits: state.slits,
+    earlier: state.earlier,
     device: state.device,
+    filmProfile: state.filmProfile,
     export: state.export,
     series: state.series.map((s) => ({
       ...s,
@@ -79,6 +83,9 @@ function applySession(data, { layoutOnly = false } = {}) {
     state.holderId = data.holderId || state.holderId;
     state.filmType = data.filmType || state.filmType;
     if (data.roll) state.roll = String(data.roll).replace(/^roll/i, '') || '01';
+    state.earlier = Array.isArray(data.earlier) ? data.earlier : [];
+    state.slits = Array.isArray(data.slits) ? data.slits : null;
+    state.filmProfile = data.filmProfile || null;
     if (data.export) state.export = { ...state.export, ...migrateExport(data.export, data.version) };
     else if (data.scan) Object.assign(state.export, { output_dir: data.scan.output_dir || state.export.output_dir });
     $('roll').value = state.roll;
@@ -136,6 +143,7 @@ async function sessionMenu(act) {
       if (state.series.length && !confirm('Discard the marked frames?')) return;
       checkpoint();
       state.series = [];
+      state.earlier = [];
       state.sessionName = '';
       state.sel = null;
       emit('selection');
@@ -148,7 +156,8 @@ async function sessionMenu(act) {
 
 // 0.5 had four presets; its "ultra" (4800 dpi, 2 passes) is "extra" since 0.6.
 function migrateExport(ex, version) {
-  if ((version || 0) < 5 && ex.preset === 'ultra') return { ...ex, preset: 'extra' };
+  if ((version || 0) < 5 && ex.preset === 'ultra') ex = { ...ex, preset: 'extra' };
+  if (OLD_TEMPLATES.includes(ex.filename_template)) ex = { ...ex, filename_template: DEFAULT_TEMPLATE }; // an earlier default
   return ex;
 }
 
@@ -169,7 +178,14 @@ async function loadPrefs() {
     else if (k === 'presets_version') continue;
     else if (k in state.export) state.export[k] = v;
   }
-  let last = migrated ? '' : JSON.stringify(currentPrefs()); // save migrated settings straight away
+  // 0.9.2 draws the scanner the right way round: turn/Align settings made for the old drawing are dropped.
+  const reset = (p.map_version || 1) < 2 || (p.names_version || 1) < 2;
+  if ((p.map_version || 1) < 2) Object.assign(state.export, { map_rot: 0, map_flip_lr: false, map_flip_fb: false, map_version: 2 });
+  // 0.9.2's file names (R01-F05_2400dpi_9passes_26-12-02-18-30) replace the earlier pattern once.
+  if ((p.names_version || 1) < 2) Object.assign(state.export, { filename_template: DEFAULT_TEMPLATE, names_version: 2 });
+  // A named noise level follows the app's current goal for it.
+  if (state.export.noise && state.export.noise !== 'custom') applyNoise(state.export.noise);
+  let last = migrated || reset ? '' : JSON.stringify(currentPrefs()); // save migrated settings straight away
   setInterval(() => {
     const now = JSON.stringify(currentPrefs());
     if (now === last) return;
@@ -189,6 +205,7 @@ async function init() {
   window.negascanView = view; // handy for debugging and UI tests
   view.rotation = holderProfile().rotation ?? 270;
   setViewRotation(view.rotation);
+  initCalibrationPage(view);
   initPreviewPage(view);
   initSelectPage(view);
   initAdjustPage();
@@ -201,8 +218,17 @@ async function init() {
   on('holder-profile', () => view.draw());
   $('device').addEventListener('change', async (e) => { state.device = e.target.value; await loadCaps(); view.fit(); });
   $('refresh-devices').addEventListener('click', loadDevices);
-  $('roll').addEventListener('change', (e) => { state.roll = e.target.value.trim() || '01'; emit('change'); });
-  on('change', () => { if ($('roll').value !== state.roll) $('roll').value = state.roll; });
+  $('roll').addEventListener('change', (e) => { state.roll = e.target.value.trim() || '01'; if (state.slits) state.slits[0].roll = state.roll; emit('change'); });
+  // Two rolls in the holder: the header shows both; each is set on Preview or Select.
+  const showRoll = () => {
+    const el = $('roll');
+    const v = twoRolls() ? state.slits.map((x) => x.roll).join(' + ') : state.roll;
+    if (el.value !== v) el.value = v;
+    el.disabled = twoRolls();
+    el.title = twoRolls() ? 'Two rolls in the holder: set each slit\'s roll on the Preview or Select page' : 'Roll number for this session';
+  };
+  on('change', showRoll);
+  on('film-slits', showRoll);
   $('view-mode').addEventListener('click', (e) => {
     const m = e.target.closest('button')?.dataset.mode;
     if (!m) return;
@@ -238,10 +264,41 @@ async function init() {
     if (state.series.length && !window.pywebview) e.preventDefault();
   });
 
+  initInfoPopover();
   goto('preview');
   await loadDevices();
   state.overview = await api.overview();
   emit('overview');
+}
+
+// The circled "i" buttons (state.info): their text in a small popover.
+function initInfoPopover() {
+  const pop = document.createElement('div');
+  pop.className = 'info-pop hidden';
+  document.body.appendChild(pop);
+  let pinned = null;
+  const show = (btn) => {
+    pop.textContent = btn.dataset.info;
+    pop.classList.remove('hidden');
+    const r = btn.getBoundingClientRect();
+    const w = Math.min(320, window.innerWidth - 16);
+    pop.style.maxWidth = `${w}px`;
+    const left = Math.max(8, Math.min(window.innerWidth - w - 8, r.left - 12));
+    pop.style.left = `${left}px`;
+    const below = r.bottom + 6;
+    pop.style.top = `${below}px`;
+    const ph = pop.getBoundingClientRect().height;
+    if (below + ph > window.innerHeight - 8) pop.style.top = `${Math.max(8, r.top - ph - 6)}px`;
+  };
+  const hide = () => { pop.classList.add('hidden'); pinned = null; };
+  document.addEventListener('mouseover', (e) => { const b = e.target.closest('.info'); if (b && !pinned) show(b); });
+  document.addEventListener('mouseout', (e) => { if (e.target.closest('.info') && !pinned) pop.classList.add('hidden'); });
+  document.addEventListener('click', (e) => {
+    const b = e.target.closest('.info');
+    if (b) { e.preventDefault(); e.stopPropagation(); if (pinned === b) hide(); else { pinned = b; show(b); } return; }
+    if (pinned && !e.target.closest('.info-pop')) hide();
+  }, true);
+  window.addEventListener('scroll', () => { if (!pinned) pop.classList.add('hidden'); }, true);
 }
 
 init().catch((e) => toast(`Failed to start: ${e.message}`, true));

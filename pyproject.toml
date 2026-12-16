@@ -15,6 +15,10 @@ dependencies = [
   "pillow>=10.0",
   "tifffile>=2023.7.10",
   "pydantic>=2.5",
+  # The scanner's own macOS driver (Image Capture), the default on a Mac:
+  # PyObjC's ImageCaptureCore wrapper, and imagecodecs to read its LZW TIFFs.
+  "pyobjc-framework-ImageCaptureCore>=10; sys_platform == 'darwin'",
+  "imagecodecs>=2023.1.23; sys_platform == 'darwin'",
 ]
 
 [project.optional-dependencies]

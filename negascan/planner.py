@@ -128,9 +128,82 @@ def snap(
     return out
 
 
+BLANK_SPREAD = 0.1  # log10 brightness spread (10th to 90th percentile) below which a frame holds no picture
+
+
+def _brightest(region: np.ndarray, with_rgb: bool = False):
+    """Level of the brightest light in a region, and whether it is the bare lamp.
+
+    The lamp through the glass is about neutral; the clear base of a colour
+    negative is strongly orange (red several times blue), so a window filled
+    end to end with colour film shows no lamp at all.
+    """
+    f = as_float_rgb(region)
+    lum = f @ LUMA
+    top = float(np.percentile(lum, 99.5))
+    rgb = np.median(f[lum >= 0.9 * top], axis=0) if f.ndim == 3 else np.ones(3)
+    is_lamp = bool(rgb[0] <= 1.8 * max(float(rgb[2]), 1e-6))
+    return (top, is_lamp, rgb) if with_rgb else (top, is_lamp)
+
+
+def lamp_rgb(windows: list[Rect], img: np.ndarray, area: Rect, dpi: float) -> Optional[np.ndarray]:
+    """Colour of the bare lamp, from the brightest window that shows some glass (None: none does)."""
+    best = None
+    for w in windows:
+        region = crop_mm(img, area, dpi, w)
+        if region.size:
+            top, is_lamp, rgb = _brightest(region, with_rgb=True)
+            if is_lamp and (best is None or top > best[0]):
+                best = (top, rgb.astype(np.float32))
+    return None if best is None else best[1]
+
+
+def lamp_level(windows: list[Rect], img: np.ndarray, area: Rect, dpi: float) -> Optional[float]:
+    """How bright the bare lamp is, from the windows that show some glass (None: none does).
+
+    A window filled end to end with film has no bare lamp in it; its own
+    brightest part is the clear film between frames, which must not be taken
+    for the lamp (every gap between two frames would look like a cut).
+    """
+    levels = []
+    for w in windows:
+        region = crop_mm(img, area, dpi, w)
+        if region.size:
+            top, is_lamp = _brightest(region)
+            if is_lamp:
+                levels.append(top)
+    return max(levels) if levels else None
+
+
+def _plastic_level(window: Rect, img: np.ndarray, area: Rect, dpi: float, vertical: bool) -> Optional[float]:
+    """Light through the holder plastic, measured just outside the window's long sides."""
+    if vertical:
+        sides = [Rect(x=window.x - 3.0, y=window.y, w=2.0, h=window.h),
+                 Rect(x=window.x + window.w + 1.0, y=window.y, w=2.0, h=window.h)]
+    else:
+        sides = [Rect(x=window.x, y=window.y - 3.0, w=window.w, h=2.0),
+                 Rect(x=window.x, y=window.y + window.h + 1.0, w=window.w, h=2.0)]
+    vals = [as_float_rgb(r) @ LUMA for r in (crop_mm(img, area, dpi, s) for s in sides) if r.size]
+    if not vals:
+        return None
+    return float(np.median(np.concatenate([v.ravel() for v in vals])))
+
+
+def is_blank(img: np.ndarray, area: Rect, dpi: float, rect: Rect) -> bool:
+    """No picture in the frame: the fogged leader, or unexposed film (even all over)."""
+    inner = Rect(x=rect.x + 0.15 * rect.w, y=rect.y + 0.15 * rect.h, w=0.7 * rect.w, h=0.7 * rect.h)
+    region = crop_mm(img, area, dpi, inner)
+    if region.size < 16:
+        return False
+    lq = np.log10(np.clip(as_float_rgb(region) @ LUMA, 1e-4, 1.0))
+    p10, p90 = np.percentile(lq, [10, 90])
+    return float(p90 - p10) < BLANK_SPREAD
+
+
 def find_frames(
     window: Rect, img: np.ndarray, area: Rect, dpi: float,
     frame_w: float, frame_h: float, pitch_mm: float, bright_gap: bool = True,
+    lamp: Optional[float] = None,
 ) -> list[list[Rect]]:
     """Frames on the film in one holder window, one list per strip piece.
 
@@ -139,7 +212,11 @@ def find_frames(
     lamp light; pieces of film are separated by bare light (a cut); frames
     sit between the gaps (clear film base on negatives, dark mount or
     unexposed film on slides). Missing gaps are filled with the format's
-    pitch, and the result is refined with :func:`snap`.
+    pitch, and the result is refined with :func:`snap`. Frames with no
+    picture (fogged leader, unexposed film) are left out.
+
+    ``lamp``: the bare lamp's level (see :func:`lamp_level`), for a window
+    that the film fills end to end.
     """
     vertical = window.h >= window.w
     across = window.w if vertical else window.h
@@ -158,17 +235,32 @@ def find_frames(
         return []
     s = p.size / (window.h if vertical else window.w)  # samples per mm
     region = crop_mm(img, area, dpi, window)
-    bare = float(np.percentile(as_float_rgb(region) @ LUMA, 99.5)) if region.size else float(p.max())
-    plastic = max(0.01, 0.03 * bare)
+    top, is_lamp = _brightest(region) if region.size else (float(p.max()), True)
+    if lamp:
+        bare = max(lamp, top if is_lamp else 0.0)
+    elif is_lamp:
+        bare = top
+    else:
+        bare = 2.5 * top  # only film in view, the lamp nowhere: no cut to find
+    # Dense film (a bright sky on a negative, the fogged leader) passes only 1-2%
+    # of the lamp, but still 3-4 times what the plastic does.
+    held = _plastic_level(window, img, area, dpi, vertical)
+    plastic = max(1.6 * held, held + 0.002) if held is not None else max(0.01, 0.03 * bare)
     film = (p > plastic) & (p < 0.85 * bare)
     pieces_idx = [(a, b) for a, b in _runs(film, bridge=int(round(0.5 * s))) if (b - a) / s >= 0.8 * length]
     out: list[list[Rect]] = []
     for a, b in pieces_idx:
         q = p[a:b]
-        hi, lo = float(np.percentile(q, 98)), float(np.percentile(q, 20))
         if bright_gap:
+            # The clear film between frames is the brightest film there is, however
+            # little of the piece it covers (a long leader leaves it under 2%). The
+            # ends are left out: there the film blends into the glass beyond.
+            trim = int(round(1.0 * s))
+            inner = q[trim : len(q) - trim] if len(q) > 2 * trim + 8 else q
+            hi, lo = float(np.percentile(inner, 99.5)), float(np.percentile(inner, 20))
             is_gap = q >= lo + 0.85 * (hi - lo)
         else:
+            hi, lo = float(np.percentile(q, 98)), float(np.percentile(q, 20))
             is_gap = q <= hi - 0.85 * (hi - lo)
         gaps = [(g0, g1) for g0, g1 in _runs(is_gap, bridge=int(round(0.3 * s)))
                 if 0.3 * s <= g1 - g0 <= 5 * s]
@@ -191,6 +283,7 @@ def find_frames(
                     rects.append(Rect(x=c - fw / 2, y=window.cy - fh / 2, w=fw, h=fh))
         if len(rects) >= 2:
             rects = snap(rects, img, area, dpi, bright_gap=bright_gap)
+        rects = [r for r in rects if not is_blank(img, area, dpi, r)]
         if rects:
             out.append([Rect(x=round(r.x, 1), y=round(r.y, 1), w=r.w, h=r.h) for r in rects])
     return out
@@ -200,3 +293,45 @@ def _runs(mask: np.ndarray, bridge: int = 0) -> list[tuple[int, int]]:
     from .processing.analysis import _runs as runs
 
     return runs(mask, bridge)
+
+
+def _window_density(img: np.ndarray, area: Rect, dpi: float, win: Rect, mm_per_px: float = 0.5) -> Optional[np.ndarray]:
+    """A window's film as density on a coarse grid (0.5 mm), its ends trimmed by 1 mm."""
+    from PIL import Image
+
+    inner = Rect(x=win.x + 1, y=win.y + 1, w=max(1.0, win.w - 2), h=max(1.0, win.h - 2))
+    if inner.x < area.x or inner.y < area.y or inner.x + inner.w > area.x + area.w or inner.y + inner.h > area.y + area.h:
+        return None  # not (all) in this scan
+    region = crop_mm(img, area, dpi, inner)
+    if region.size == 0:
+        return None
+    f = region.astype(np.float32) / (65535.0 if region.dtype == np.uint16 else 1.0)
+    lum = f @ np.array([0.2126, 0.7152, 0.0722], np.float32) if f.ndim == 3 else f
+    size = (max(2, round(inner.w / mm_per_px)), max(2, round(inner.h / mm_per_px)))
+    small = np.asarray(Image.fromarray(lum, mode="F").resize(size, Image.BOX), np.float32)
+    return -np.log10(np.maximum(small, 1e-4))
+
+
+def film_changed(before: tuple, after: tuple, windows: list[Rect], same_r: float = 0.9) -> list[dict]:
+    """Does each window hold the same film as in the previous preview?
+
+    ``before``/``after``: (image, area, dpi). The film is compared as density on
+    a 0.5 mm grid, so resolution and a small shift of the carriage don't count;
+    another strip of the same roll has other pictures (and gaps elsewhere).
+    Returns [{"changed": bool | None, "similarity": r}] per window (None: can't tell).
+    """
+    out = []
+    for w in windows:
+        a = _window_density(*before, w)
+        b = _window_density(*after, w)
+        if a is None or b is None or a.shape != b.shape:
+            out.append({"changed": None, "similarity": None})
+            continue
+        diff = float(np.mean(np.abs(a - b)))
+        if a.std() < 0.03 and b.std() < 0.03:
+            # Nothing in either (an empty window, or plain film): compare the levels only.
+            out.append({"changed": diff > 0.1, "similarity": None})
+            continue
+        r = float(np.corrcoef(a.ravel(), b.ravel())[0, 1])
+        out.append({"changed": bool(r < same_r or diff > 0.25), "similarity": round(r, 3)})
+    return out

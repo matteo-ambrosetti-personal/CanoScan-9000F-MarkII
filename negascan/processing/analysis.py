@@ -138,6 +138,11 @@ def resolve(
         lo = np.array(params.levels_low, np.float32)
     if have_high:
         hi = np.array(params.levels_high, np.float32)
+    elif params.channel_balance and len(params.channel_balance) == 3 and params.film_type == "color_negative":
+        # A film profile fixes how far red and blue spread compared with green,
+        # so a picture full of sky or foliage doesn't shift the colours.
+        b = np.maximum(np.array(params.channel_balance, np.float32), 0.05)
+        hi = (lo + b * (hi[1] - lo[1])).astype(np.float32)
     hi = np.maximum(hi, lo + 1e-3)
     return Resolved(base, lo, hi)
 
@@ -205,11 +210,34 @@ def detect_windows(img: np.ndarray, area: Rect, dpi: float, min_mm: float = 15.0
     return out
 
 
-def holder_windows(windows: list[Rect], holder_id: str) -> list[Rect]:
-    """Keep the openings that belong to the holder: the 35mm holder has two long film slits
-    (anything else found, like its small calibration slots, is dropped)."""
+def _beside_holder(w: Rect, area: Rect, tol: float = 1.0) -> bool:
+    """An opening that reaches two or more edges of the film unit: bare glass, not a holder window."""
+    sides = (w.x <= area.x + tol, w.y <= area.y + tol,
+             w.x + w.w >= area.x + area.w - tol, w.y + w.h >= area.y + area.h - tol)
+    return sum(sides) >= 2
+
+
+def holder_windows(windows: list[Rect], holder_id: str, area: Optional[Rect] = None) -> list[Rect]:
+    """Keep the openings that belong to the holder.
+
+    With ``area`` (the whole film unit), an opening that runs to its edges is
+    the bare glass beside the holder, not a window: the holder's plastic
+    surrounds every real window. The lamp there is often brighter than the
+    sensor's range, so calibrating across it fails.
+
+    The 35mm holder has two long film slits of the same size; anything else
+    found (its small calibration slots, bare glass beside it) is dropped.
+    """
+    if area is not None:
+        windows = [w for w in windows if not _beside_holder(w, area)]
     if holder_id == "35mm":
         slits = [w for w in windows if max(w.w, w.h) >= 3 * min(w.w, w.h)]
-        slits = sorted(slits, key=lambda w: w.w * w.h, reverse=True)[:2]
+        if len(slits) > 2:
+            # The two that match each other best (the slits are cut alike), then the larger pair.
+            def mismatch(a: Rect, b: Rect) -> float:
+                return abs(a.w - b.w) / max(a.w, b.w) + abs(a.h - b.h) / max(a.h, b.h)
+
+            pairs = [(a, b) for i, a in enumerate(slits) for b in slits[i + 1:]]
+            slits = list(min(pairs, key=lambda p: (round(mismatch(*p), 1), -(p[0].w * p[0].h + p[1].w * p[1].h))))
         return sorted(slits, key=lambda w: (w.x, w.y))
     return windows

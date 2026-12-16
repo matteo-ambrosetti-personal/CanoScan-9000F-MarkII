@@ -116,7 +116,17 @@ def test_noise_check_tells_pattern_from_random():
     cols = 1 + rng.normal(0, 0.03, (1, w, 1)).astype(np.float32)
     pattern = random_noise * cols
     r2 = noise.check((pattern.clip(0, 1) * 65535).astype(np.uint16), ProcessingParams(), 600)
-    assert r2["column_pattern"] > 3 and any("Calibrate" in v for v in r2["verdict"])
+    assert r2["column_pattern"] > 2 and any("Calibrate" in v for v in r2["verdict"])
+    # Grain and lamp texture make neighbouring pixels alike: still no streaks.
+    # (The old single-patch test flagged real 9000F film scans as streaky.)
+    k = np.ones(4, np.float32) / 4
+    blobs = rng.normal(0, 0.16, (h, w)).astype(np.float32)  # about as strong as the noise once blurred
+    for ax in (0, 1):
+        blobs = np.apply_along_axis(lambda r: np.convolve(r, k, mode="same"), ax, blobs)
+    grainy = random_noise * (1 + blobs[..., None])
+    r4 = noise.check((grainy.clip(0, 1) * 65535).astype(np.uint16), ProcessingParams(), 600)
+    assert r4["column_pattern"] < 1.3 and r4["row_pattern"] < 1.3, r4
+    assert not any("Calibrate" in v for v in r4["verdict"])
 
 
 def test_shadows_and_highlights():

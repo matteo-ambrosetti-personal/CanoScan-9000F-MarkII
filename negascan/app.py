@@ -13,15 +13,16 @@ from fastapi import Body, FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import __version__, calibration, export, planner, quality, store
+from . import __version__, calibration, export, film_profile, planner, quality, store
 from .holders import HOLDERS
-from .jobs import Capture, JobManager, Workspace
+from .jobs import Capture, JobManager, Workspace, film_area, holder_lamp, saved_windows
 from .models import (
     AnalyzeRequest,
     CalibrateRequest,
     HolderSetupRequest,
     FindFramesRequest,
     EstimateRequest,
+    FilmProfileMeasureRequest,
     NoiseCheckRequest,
     FilenameRequest,
     FramePreviewRequest,
@@ -49,6 +50,19 @@ from .processing import noise
 from .scanner import ScannerError
 
 WEB_DIR = Path(__file__).parent / "web"
+
+
+class _RevalidatedStatic(StaticFiles):
+    """The web UI's scripts and styles, checked with the server on every load (cheap: ETag).
+
+    Without it the browser (and the app's window) may keep running the
+    previous version's scripts after NegaScan is updated.
+    """
+
+    def file_response(self, *args, **kwargs):
+        resp = super().file_response(*args, **kwargs)
+        resp.headers["Cache-Control"] = "no-cache"
+        return resp
 
 
 def _jpeg(img8: np.ndarray, quality: int = 88) -> bytes:
@@ -151,13 +165,17 @@ def create_app(backend) -> FastAPI:
             "preset_order": quality.ORDER,
             "presets_version": quality.PRESETS_VERSION,
             "effective_ppi": quality.EFFECTIVE_PPI,
+            "noise_levels": quality.NOISE_LEVELS,
+            "noise_order": quality.NOISE_ORDER,
+            "max_passes": quality.MAX_PASSES,
             "name_fields": export.FIELDS,
         }
 
     @app.post("/api/quality/estimate")
     def quality_estimate(req: EstimateRequest):
         return quality.estimate(req.w_mm, req.h_mm, req.scan_dpi, req.dpi, req.passes, req.format,
-                                rates=store.scan_rates())
+                                rates=store.scan_rates(), noise_target=req.noise_target,
+                                max_passes=req.max_passes, pass_noise=store.pass_noise())
 
     # -- holders: useful area and orientation -----------------------------
     @app.get("/api/prefs")
@@ -192,7 +210,14 @@ def create_app(backend) -> FastAPI:
         ov = ws.overview
         if ov is None:
             raise HTTPException(409, "Run a preview first")
-        found = holder_windows(detect_windows(ov.image, ov.area, ov.dpi), holder_id)
+        whole = None  # a preview of the whole film unit: openings at its edges are bare glass
+        try:
+            src = film_area(backend.capabilities(ov.device), ov.source) if ov.device else None
+            if src and ov.area.w >= src.w - 5 and ov.area.h >= 0.8 * src.h:
+                whole = ov.area
+        except Exception:  # noqa: BLE001 - only a refinement
+            pass
+        found = holder_windows(detect_windows(ov.image, ov.area, ov.dpi), holder_id, whole)
         return {"windows": [w.model_dump() for w in found]}
 
     # -- calibration ------------------------------------------------------
@@ -252,11 +277,17 @@ def create_app(backend) -> FastAPI:
     def overview_image(
         mode: str = Query("color_negative", pattern="^(color_negative|bw_negative|slide|raw)$"),
         max_px: int = Query(2400, ge=200, le=8000),
+        modes: str = Query("", pattern="^((color_negative|bw_negative|slide),?)*$"),
+        holder_id: str = "",
     ):
+        """The preview as a positive. ``modes`` (one film type per holder window, comma separated)
+        renders each window as its own film, with its own levels: a colour strip beside a B&W one."""
         ov = ws.overview
         if ov is None:
             raise HTTPException(404, "No preview yet")
-        key = (ov.stamp, mode, max_px)
+        per_window = [m for m in modes.split(",") if m] if mode != "raw" else []
+        windows = saved_windows(holder_id) if per_window and holder_id else []
+        key = (ov.stamp, mode, max_px, tuple(per_window), tuple((w.x, w.y, w.w, w.h) for w in windows))
         if key not in overview_cache:
             small = downsample(ov.image, max_px)
             if mode == "raw":
@@ -265,6 +296,16 @@ def create_app(backend) -> FastAPI:
             else:
                 params = ProcessingParams(film_type=mode)  # type: ignore[arg-type]
                 img8 = render(small, params, overview_resolved(small, params), out_dtype=np.uint8)
+                s = small.shape[1] / ov.area.w  # px per mm of the downsampled preview
+                for w, m in zip(windows, per_window):
+                    x0, y0 = max(0, int((w.x - ov.area.x) * s)), max(0, int((w.y - ov.area.y) * s))
+                    x1 = min(small.shape[1], int(round((w.x + w.w - ov.area.x) * s)))
+                    y1 = min(small.shape[0], int(round((w.y + w.h - ov.area.y) * s)))
+                    if x1 - x0 < 8 or y1 - y0 < 8:
+                        continue
+                    part = small[y0:y1, x0:x1]
+                    pp = ProcessingParams(film_type=m)  # type: ignore[arg-type]
+                    img8[y0:y1, x0:x1] = render(part, pp, overview_resolved(part, pp), out_dtype=np.uint8)
             overview_cache.clear()
             overview_cache[key] = _jpeg(img8)
         return Response(overview_cache[key], media_type="image/jpeg", headers={"Cache-Control": "no-store"})
@@ -345,19 +386,21 @@ def create_app(backend) -> FastAPI:
         ov = ws.overview
         if ov is None:
             raise HTTPException(409, "Run a preview first")
-        windows = req.windows or [Rect(**w) for w in store.holder_profiles().get(req.holder_id, {}).get("windows", [])]
+        windows = req.windows or saved_windows(req.holder_id)
         if not windows:
             raise HTTPException(400, "This holder has no windows yet: set it up on the Preview page")
         h = next((x for x in HOLDERS if x["id"] == req.holder_id), HOLDERS[0])
+        lamp = holder_lamp(req.holder_id, windows, ov)
         pieces = []
         for i, w in enumerate(windows):
-            if req.holder_id == "slides" or req.film_type == "slide" and w.h < 1.6 * h["frame_h"]:
+            film_type = req.film_types[i] if i < len(req.film_types) and req.film_types[i] else req.film_type
+            if req.holder_id == "slides" or film_type == "slide" and w.h < 1.6 * h["frame_h"]:
                 # A slide slot holds one picture, centred in it.
                 fw, fh = min(h["frame_w"], w.w), min(h["frame_h"], w.h)
                 found = [[Rect(x=round(w.cx - fw / 2, 1), y=round(w.cy - fh / 2, 1), w=fw, h=fh)]]
             else:
                 found = planner.find_frames(w, ov.image, ov.area, ov.dpi, h["frame_w"], h["frame_h"], h["pitch"],
-                                            bright_gap=req.film_type != "slide")
+                                            bright_gap=film_type != "slide", lamp=lamp)
             pieces += [{"window": i, "rects": [r.model_dump() for r in pc]} for pc in found]
         return {"pieces": pieces}
 
@@ -394,6 +437,22 @@ def create_app(backend) -> FastAPI:
             raise HTTPException(404, "No such job")
         return job.public()
 
+    @app.post("/api/jobs/{job_id}/pause")
+    def pause_job(job_id: str, paused: bool = Body(True, embed=True)):
+        """Hold the export before its next pass or frame (or go on again)."""
+        job = jobs.set_paused(job_id, paused)
+        if not job:
+            raise HTTPException(404, "No such job")
+        return job.public()
+
+    @app.post("/api/jobs/{job_id}/stop-after")
+    def stop_job_after_frame(job_id: str):
+        """Finish and save the frame being scanned, then stop."""
+        job = jobs.stop_after_frame(job_id)
+        if not job:
+            raise HTTPException(404, "No such job")
+        return job.public()
+
     @app.get("/api/jobs/{job_id}/events")
     async def job_events(job_id: str):
         job = jobs.jobs.get(job_id)
@@ -418,6 +477,24 @@ def create_app(backend) -> FastAPI:
         if not job or frame_id not in job.thumbs:
             raise HTTPException(404, "No thumbnail")
         return Response(job.thumbs[frame_id], media_type="image/jpeg")
+
+    @app.get("/api/jobs/{job_id}/passes/{frame_id}/{n}.jpg")
+    def job_pass_crop(job_id: str, frame_id: str, n: int, fx: Optional[float] = None, fy: Optional[float] = None):
+        """3 mm of the frame at 100% after ``n`` passes (noise removal, comparisons).
+
+        The centre of the frame, or with ``fx``/``fy`` (the spot as a fraction
+        of the frame, in scanner orientation) any part of it, while the passes
+        are kept on disk.
+        """
+        job = jobs.jobs.get(job_id)
+        data = None
+        if job and fx is not None and fy is not None:
+            data = jobs.spot_crop(job, frame_id, n, fx, fy)
+        if data is None and job:
+            data = job.pass_crops.get(f"{frame_id}/{n}")
+        if data is None:
+            raise HTTPException(404, "No picture for that pass")
+        return Response(data, media_type="image/jpeg", headers={"Cache-Control": "max-age=3600"})
 
     @app.post("/api/filename")
     def filename(req: FilenameRequest):
@@ -499,7 +576,30 @@ def create_app(backend) -> FastAPI:
         except FileNotFoundError as e:
             raise HTTPException(404, f"Not found: {e}") from e
 
-    for kind in ("sessions", "layouts"):
+    # -- film profiles (Calibration page) -----------------------------------
+    @app.post("/api/film-profile/measure")
+    def measure_film(req: FilmProfileMeasureRequest):
+        """Lamp, film base and colour balance from three areas picked on the preview."""
+        ov = ws.overview
+        if ov is None:
+            raise HTTPException(409, "Scan the film unit first (Scan on the Calibration page).")
+        try:
+            return film_profile.measure(ov.image, ov.area, ov.dpi, req.film, req.bare, req.gap, req.film_type)
+        except film_profile.ProfileError as e:
+            raise HTTPException(400, str(e)) from e
+
+    @app.get("/api/film-params/{name}")
+    def film_params(name: str, holder_id: str = "35mm"):
+        """Frame settings for a saved film profile, its base scaled to the lamp in the current preview."""
+        prof = _store_call(store.load, "films", name)
+        lamp = None
+        ov = ws.overview
+        wins = saved_windows(holder_id)
+        if ov is not None and wins:
+            lamp = planner.lamp_rgb(wins, ov.image, ov.area, ov.dpi)
+        return film_profile.params_for(prof, name, lamp)
+
+    for kind in ("sessions", "layouts", "films"):
 
         def make(kind=kind):
             @app.get(f"/api/{kind}", name=f"list_{kind}")
@@ -537,5 +637,5 @@ def create_app(backend) -> FastAPI:
     def index():
         return FileResponse(WEB_DIR / "index.html", headers={"Cache-Control": "no-cache"})
 
-    app.mount("/", StaticFiles(directory=WEB_DIR), name="web")
+    app.mount("/", _RevalidatedStatic(directory=WEB_DIR), name="web")
     return app

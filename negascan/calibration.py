@@ -52,24 +52,31 @@ def build_gains(raw: np.ndarray, trim_rows: bool = True) -> tuple[np.ndarray, di
     core = f[h // 10 : h - h // 10] if trim_rows and h >= 10 else f
     top = 65535.0 if raw.dtype == np.uint16 else 1.0
     clip_frac = (core >= top * 0.995).mean(axis=0)  # (W, C)
+    # Columns clipped in every colour (bare glass beside the holder, where the
+    # lamp shines straight onto the sensor) say nothing about the columns and
+    # must not set the reference level, or every window looks too dark.
+    saturated = (clip_frac > 0.5).all(axis=1)
     # Trimmed mean per column: robust to dust on the glass, less noisy than a median.
     srt = np.sort(core, axis=0)
     n = srt.shape[0]
     cols = srt[n // 10 : max(n // 10 + 1, n - n // 10)].mean(axis=0)  # (W, C)
     lev = cols.mean(axis=1)
+    usable = ~saturated
+    # Lit means well above the holder plastic, compared with the brightest
+    # light in the strip (clipped or not), so plastic never passes for lit.
     full = float(lev.max()) if lev.size else 0.0
-    bright = lev > 0.3 * full if full > 0 else np.zeros_like(lev, bool)
+    bright = usable & (lev > 0.3 * full) if full > 0 else np.zeros_like(lev, bool)
     ref = float(np.median(lev[bright])) if bright.any() else 0.0
     # Evenly lit columns only: not plastic or a shaded edge (too dark), not a
     # sprocket hole or bare lamp next to the film (much brighter).
-    lit = (lev > 0.8 * ref) & (lev < 1.25 * ref) if ref > 0 else np.zeros_like(lev, bool)
+    lit = usable & (lev > 0.8 * ref) & (lev < 1.25 * ref) if ref > 0 else np.zeros_like(lev, bool)
     gains = np.ones_like(cols)
     ok, clipped, levels = [], [], []
     nch = cols.shape[1]
     for c in range(nch):
         valid = lit & (clip_frac[:, c] < 0.002)
         name = CHANNELS[c] if nch == 3 else "grey"
-        if lit.any() and clip_frac[lit, c].mean() > 0.01:
+        if lit.any() and clip_frac[lit, c].mean() > 0.01 or not lit.any() and saturated.any():
             clipped.append(name)
         if valid.sum() < max(8, 0.5 * lit.sum()):
             continue
@@ -85,6 +92,7 @@ def build_gains(raw: np.ndarray, trim_rows: bool = True) -> tuple[np.ndarray, di
         "channels": ok,
         "clipped_channels": clipped,
         "bright_level": round(full / top, 4),
+        "saturated_fraction": round(float(saturated.mean()), 4) if saturated.size else 0.0,
         "spread": round(float(np.std(gains[lit])) if lit.any() else 0.0, 5),
     }
     return np.clip(gains, GAIN_MIN, GAIN_MAX).astype(np.float32), info

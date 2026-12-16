@@ -1,3 +1,4 @@
+import re
 import time
 import pytest
 
@@ -47,7 +48,8 @@ def test_full_workflow(client, tmp_path):
         {"id": f"f{i}", "label": f"S1-{i + 1:02d}", "strip": 1, "index": i + 1, "rect": rects[i], "params": params}
         for i in range(2)
     ]
-    body = {"device": dev, "dpi": 600, "format": "tiff16", "save_raw": True, "output_dir": str(out), "roll": "test", "frames": frames}
+    body = {"device": dev, "dpi": 600, "format": "tiff16", "save_raw": True, "output_dir": str(out), "roll": "test", "frames": frames,
+            "filename_template": "{roll}_{strip}-{frame:02d}"}
     job = client.post("/api/jobs", json=body).json()
     fin = wait(client, job["id"])
     assert fin["status"] == "done", fin
@@ -156,7 +158,8 @@ def test_per_frame_export_settings_names_and_sidecars(client, tmp_path):
     from PIL import Image
     assert Image.open(out / "r_S1-01_600.jpg").size == (850, 567)
     r = client.post("/api/filename", json={"template": "{roll}_{nope}", "fields": {"roll": "x", "strip": 1, "frame": 2}}).json()
-    assert r["ok"] is False and r["name"] == "x_1-02"
+    # A bad pattern falls back to the default one, without the parts it can't fill.
+    assert r["ok"] is False and re.fullmatch(r"Rx-F02_\d\d-\d\d-\d\d-\d\d-\d\d", r["name"]), r["name"]
 
 
 def test_holder_profile_suggest_area_calibrate_and_noise_check(tmp_path, monkeypatch):

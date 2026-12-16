@@ -1,34 +1,44 @@
-// Step tabs: Preview · Select · Adjust · Export. Each opens its page; a tick
-// shows what is done, and a hint says what to do on the current page.
+// Step tabs: (Calibration) · Preview · Select · Adjust · Export. Each opens its
+// page; a tick shows what is done, and a hint says what to do on the current
+// page. Calibration is optional and looks it: no number, a dashed outline.
 
-import { state, on, emit } from './state.js';
+import { state, on, emit, holderProfile } from './state.js';
 
 const STEPS = [
-  ['preview', 'Preview', 'Load the film holder, pick holder and film, then press Preview. Set up each holder once (its film windows and the calibration).'],
-  ['select', 'Select', 'Choose how to select, press Start selecting, and mark the frames. Each frame gets its own row: Roll → Segment → Frame.'],
+  ['calibration', 'Calibration', 'Optional: set up each holder once (its film windows and the sensor), and measure a film profile once per film stock.', true],
+  ['preview', 'Preview', 'Load the film holder, pick holder and film, then press Preview. The map shows which slit is on screen and which way it runs.'],
+  ['select', 'Select', 'Choose how to select, press Start selecting, and mark the frames. Each frame gets its own row, labelled by roll and frame (R01-F05).'],
   ['adjust', 'Adjust', 'One frame at a time: Auto, tone, colour and noise. Rescan at a higher resolution to judge detail and noise.'],
-  ['export', 'Export', 'Quality, resolution, format and names for the roll, with per-frame changes in the table. Export all, one, or compare qualities.'],
+  ['export', 'Export', 'Quality, noise removal, format and names for the roll, with per-frame changes in the table. Export all, one, or compare.'],
 ];
 
 export function initSteps() {
   const root = document.getElementById('steps');
   let adjusted = false;
+  let calibrated = false;
   on('params-changed', () => { adjusted = true; render(); });
+  on('calibration-status', (list) => { calibrated = !!list?.length; render(); });
 
   function done() {
     const frames = state.series.reduce((a, s) => a + s.frames.length, 0);
-    return { preview: !!state.overview.available, select: frames > 0, adjust: adjusted, export: !!state.exported };
+    return {
+      calibration: !!holderProfile().windows?.length || calibrated || !!state.filmProfiles?.length,
+      preview: !!state.overview.available, select: frames > 0, adjust: adjusted, export: !!state.exported,
+    };
   }
 
   function render() {
     const d = done();
-    root.innerHTML = STEPS.map(([k, label], i) => `
-      <button class="step ${d[k] ? 'done' : ''} ${k === state.page ? 'current' : ''}" data-step="${k}">
-        <span class="num">${d[k] ? '✓' : i + 1}</span>${label}
-      </button>`).join('<span class="sep">›</span>') + `<span class="step-hint">${STEPS.find(([k]) => k === state.page)[2]}</span>`;
+    let n = 0;
+    root.innerHTML = STEPS.map(([k, label, , optional]) => {
+      const num = optional ? (d[k] ? '✓' : '⚙') : (d[k] ? '✓' : ++n);
+      if (!optional && d[k]) n++;
+      return `<button class="step ${optional ? 'optional' : ''} ${d[k] ? 'done' : ''} ${k === state.page ? 'current' : ''}" data-step="${k}" ${optional ? 'title="Optional"' : ''}>
+        <span class="num">${num}</span>${label}${optional ? '<span class="opt">optional</span>' : ''}</button>`;
+    }).join('<span class="sep">›</span>') + `<span class="step-hint">${STEPS.find(([k]) => k === state.page)[2]}</span>`;
     for (const b of root.querySelectorAll('[data-step]')) b.addEventListener('click', () => emit('goto', b.dataset.step));
   }
 
-  for (const evt of ['overview', 'change', 'exported', 'page']) on(evt, render);
+  for (const evt of ['overview', 'change', 'exported', 'page', 'holder-profile', 'film-profiles']) on(evt, render);
   render();
 }

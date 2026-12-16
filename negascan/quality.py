@@ -50,6 +50,55 @@ PRESETS: dict[str, dict] = {
 
 ORDER = ["low", "medium", "high", "extra", "max", "ultra"]
 
+# Noise removal: scan each frame several times and average the passes,
+# measuring after each pass how much random noise is left, until it is below
+# the level's goal (or the level's most passes). The goal is the noise of the
+# noisiest colour relative to its light, on 2400 ppi pixels of film (see
+# processing.stack.NoiseMeter): the same goal gives the same noise per area
+# of film at any resolution. Film grain stays; it is part of the picture.
+# On the 9000F Mark II, one pass of a colour negative measured 3.4-4.5% in
+# blue (the orange mask makes it the noisiest): Light then takes 2-3 passes,
+# Medium 3-6, Strong 6-11 and Max 12-16.
+NOISE_LEVELS: dict[str, dict] = {
+    "off": {
+        "label": "Off", "target": None, "max_passes": None,
+        "summary": "No noise removal passes: the quality's own passes only.",
+    },
+    "light": {
+        "label": "Light", "target": 0.03, "max_passes": 3,
+        "summary": "Scans until the noise is below 3% of the signal, up to 3 passes.",
+    },
+    "medium": {
+        "label": "Medium", "target": 0.02, "max_passes": 6,
+        "summary": "Scans until the noise is below 2%, up to 6 passes.",
+    },
+    "strong": {
+        "label": "Strong", "target": 0.014, "max_passes": 12,
+        "summary": "Scans until the noise is below 1.4%, up to 12 passes. Slow.",
+    },
+    "max": {
+        "label": "Max", "target": 0.01, "max_passes": 16,
+        "summary": "Scans until the noise is below 1%, up to 16 passes. Very slow: for your best frames.",
+    },
+}
+NOISE_ORDER = ["off", "light", "medium", "strong", "max"]
+MAX_PASSES = 16
+
+
+def expected_passes(target: float | None, max_passes: int | None, passes: int = 1,
+                    pass_noise: float | None = None) -> tuple[int, int, int | None]:
+    """(fewest, most, expected) passes for a noise goal; expected from the noise measured on earlier scans."""
+    if not target:
+        p = max(1, min(MAX_PASSES, int(passes or 1)))
+        return p, p, p
+    hi = max(2, min(MAX_PASSES, int(max_passes or 8)))
+    lo = max(2, min(hi, int(passes or 1)))
+    if not pass_noise:
+        return lo, hi, None
+    need = int(-(-(pass_noise / target) ** 2 // 1))  # ceil
+    return lo, hi, max(lo, min(hi, need))
+
+
 # 0.5 had four presets and its "ultra" (4800 dpi, 2 passes) is now "extra".
 PRESETS_VERSION = 2
 
@@ -74,12 +123,16 @@ def guess_seconds_per_mm2(scan_dpi: int) -> float:
 
 
 def estimate(w_mm: float, h_mm: float, scan_dpi: int, dpi: int, passes: int, fmt: str,
-             rates: dict | None = None) -> dict:
+             rates: dict | None = None, noise_target: float | None = None, max_passes: int | None = None,
+             pass_noise: float | None = None) -> dict:
     """Pixel size, file size, memory, scan time and the print sizes a frame supports.
 
     ``rates`` maps a scan resolution to measured seconds per square millimetre
-    per pass on this scanner.
+    per pass on this scanner. With a noise goal the number of passes depends on
+    the film; ``pass_noise`` (measured on earlier scans) predicts it.
     """
+    lo, hi, expect = expected_passes(noise_target, max_passes, passes, pass_noise)
+    passes = expect or hi
     w_px = max(1, round(w_mm / 25.4 * dpi))
     h_px = max(1, round(h_mm / 25.4 * dpi))
     mp = w_px * h_px
@@ -114,6 +167,12 @@ def estimate(w_mm: float, h_mm: float, scan_dpi: int, dpi: int, passes: int, fmt
         "detail_print_cm_300": [_cm(dw, 300), _cm(dh, 300)],
         "oversampling": round(scan_dpi / dpi, 2) if dpi else 1,
         "noise_reduction_factor": round((max(1.0, scan_dpi / dpi) ** 2 * passes) ** 0.5, 2) if dpi else 1,
+        "passes": passes,
+        "passes_range": [lo, hi],
+        "passes_expected": expect,
+        "seconds_per_pass": round(seconds / max(1, passes)),
+        "pass_noise_pct": round(pass_noise * 100, 2) if pass_noise else None,
+        "noise_left_pct": round(pass_noise / passes ** 0.5 * 100, 2) if pass_noise else None,
     }
 
 

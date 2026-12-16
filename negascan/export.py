@@ -18,9 +18,12 @@ def safe_name(s: str) -> str:
 
 FORMAT_LABEL = {"tiff16": "tif16", "tiff8": "tif8", "jpeg": "jpg", "png": "png"}
 FILM_LABEL = {"color_negative": "C41", "bw_negative": "BW", "slide": "E6"}
-DEFAULT_TEMPLATE = "{roll}_{segment}-{frame_no}"
-FIELDS = ["roll", "segment", "strip", "frame", "frame_no", "n", "label", "date", "time", "dpi", "format",
-          "depth", "film", "color", "width", "height", "wmm", "hmm", "quality"]
+# e.g. R01-F05_2400dpi_9passes_26-12-02-18-30
+DEFAULT_TEMPLATE = "R{roll}-F{frame_no}_{dpi}dpi_{passes}_{datetime}"
+# Earlier defaults, replaced by the new one when found in saved settings.
+OLD_TEMPLATES = ("{roll}_{segment}-{frame_no}", "{roll}_{strip}-{frame:02d}")
+FIELDS = ["roll", "segment", "strip", "frame", "frame_no", "n", "label", "date", "time", "datetime", "dpi", "format",
+          "depth", "film", "color", "width", "height", "wmm", "hmm", "quality", "passes", "noise"]
 
 
 def format_name(template: str, **fields) -> str:
@@ -33,6 +36,7 @@ def format_name_checked(template: str, **fields) -> tuple[str, bool]:
     now = _dt.datetime.now()
     fields.setdefault("date", now.date().isoformat())
     fields.setdefault("time", now.strftime("%H%M%S"))
+    fields.setdefault("datetime", now.strftime("%y-%m-%d-%H-%M"))
     if fields.get("segment") in (None, ""):
         fields["segment"] = fields.get("strip", "")
     if fields.get("strip") in (None, ""):
@@ -44,12 +48,22 @@ def format_name_checked(template: str, **fields) -> tuple[str, bool]:
     try:
         name, ok = template.format(**fields), True
     except (KeyError, IndexError, ValueError, AttributeError):
-        try:
-            name = DEFAULT_TEMPLATE.format(**fields)
-        except (ValueError, TypeError):
-            name = "scan"
-        ok = False
+        name, ok = _fallback_name(fields), False
     return safe_name(name), ok
+
+
+def _fallback_name(fields: dict) -> str:
+    """The default pattern, leaving out the parts whose fields are unknown (no "_dpi__")."""
+    try:
+        parts = [f"R{fields['roll']}-F{fields['frame_no']}"]
+        if fields.get("dpi") not in (None, ""):
+            parts.append(f"{fields['dpi']}dpi")
+        if fields.get("passes") not in (None, ""):
+            parts.append(str(fields["passes"]))
+        parts.append(str(fields["datetime"]))
+        return "_".join(parts)
+    except (KeyError, ValueError, TypeError):
+        return "scan"
 
 
 def unique_path(path: Path) -> Path:

@@ -15,6 +15,10 @@ echo "== doctor (bundled SANE)"
 "$BIN" --doctor | tee "$OUTDIR/doctor.txt"
 grep -q "NegaScan.app" "$OUTDIR/doctor.txt" || { echo "doctor did not use the bundled scanimage"; exit 1; }
 
+echo "== Image Capture helper (the scanner's own macOS driver, PyObjC bundled)"
+"$BIN" --ica-helper list | tee "$OUTDIR/ica_list.txt"
+grep -q '"devices"' "$OUTDIR/ica_list.txt" || { echo "the Image Capture helper did not run"; exit 1; }
+
 echo "== headless server with the simulator"
 PORT=8799
 "$BIN" --headless --backend mock --port $PORT > "$OUTDIR/server.log" 2>&1 &

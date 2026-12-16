@@ -2,8 +2,9 @@
 // resolution up to the scanner's maximum, a noise check, and every image
 // setting. All of it is applied to the full-resolution scan on export.
 
-import { state, emit, on, selected, select, frameLabel, allFrames, DEFAULT_PARAMS, toast, checkpoint, maxDpi } from './state.js';
-import { effectiveParams, resizeFrame, ROTATE_CW, ROTATE_CCW, cx, cy } from './planner.js';
+import { state, emit, on, selected, select, frameLabel, allFrames, DEFAULT_PARAMS, toast, checkpoint, maxDpi, holderProfile, info, filmProfileParams } from './state.js';
+import { effectiveParams, resizeFrame, edgeArrow, edgesOnScreen, cx, cy } from './planner.js';
+import { thumbButton } from './filmstrip.js';
 import { api, watchJob } from './api.js';
 import { scanFrames } from './page-export.js';
 import { noteCapture } from './quality.js';
@@ -27,7 +28,7 @@ const NOISE_SLIDERS = [
   ['denoise_chroma', 'Colour noise', 0, 1, 0.05, (v) => (v === 0 ? 'off' : Math.round(v * 100) + '%')],
   ['denoise_luma', 'Smoothing', 0, 1, 0.05, (v) => (v === 0 ? 'off' : Math.round(v * 100) + '%')],
 ];
-const COLOUR_KEYS = ['film_type', 'output', 'film_base', 'levels_low', 'levels_high', ...SLIDERS.map((s) => s[0])];
+const COLOUR_KEYS = ['film_type', 'output', 'film_base', 'levels_low', 'levels_high', 'film_profile', 'channel_balance', ...SLIDERS.map((s) => s[0])];
 const NOISE_KEYS = ['denoise_chroma', 'denoise_luma', 'despeckle'];
 const UP_NAMES = { top: 'top edge', right: 'right edge', bottom: 'bottom edge', left: 'left edge' };
 
@@ -62,7 +63,7 @@ export function initAdjustPage() {
         <button id="ad-prev" title="Previous frame (←)">◀</button>
         ${frameSelect(frame)}
         <button id="ad-next" title="Next frame (→)">▶</button>
-        <div class="spacer"></div>
+        <div class="mini-strip" id="ad-strip"></div>
         <div class="seg"><button id="ad-after" class="${showRaw ? '' : 'on'}">Positive</button><button id="ad-before" class="${showRaw ? 'on' : ''}" title="The scanned negative, before inversion">Negative</button></div>
         <div class="seg"><button id="ad-fit" class="${actual ? '' : 'on'}">Fit</button><button id="ad-100" class="${actual ? 'on' : ''}">100%</button></div>
         <span class="muted">Show around</span>
@@ -84,11 +85,11 @@ export function initAdjustPage() {
             <div class="title">Frame</div>
             <label class="row"><input type="checkbox" id="ad-enabled" ${frame.enabled ? 'checked' : ''}> Include when exporting all frames</label>
             <div class="row">
-              <button id="ad-rotl" title="Turn left">⟲ 90°</button>
-              <button id="ad-rotr" title="Turn right">⟳ 90°</button>
+              <span class="muted">Top</span>
+              <div class="seg mini ups" id="ad-ups" title="Which edge of the frame, as seen on the Select page, is the top of the picture">${edgesOnScreen(holderProfile().rotation ?? 270).map((u) => `<button data-up="${u}" class="${(frame.up || 'top') === u ? 'on' : ''}">${edgeArrow(u, holderProfile().rotation ?? 270)}</button>`).join('')}</div>
               <label class="row"><input type="checkbox" id="ad-mirror" ${frame.mirror ? 'checked' : ''}> Mirror</label>
+              ${info(`Top of the picture: the ${UP_NAMES[frame.up || 'top']} of the scanned frame. The arrows point as on the Select page. Size and position: ${frame.rect.w} × ${frame.rect.h} mm (change them on the Select page).`)}
             </div>
-            <div class="muted">Top of the picture: ${UP_NAMES[frame.up || 'top']} of the scanned frame. Size and position: ${frame.rect.w} × ${frame.rect.h} mm (change on the Select page).</div>
           </section>
           <section>
             <div class="title">Film &amp; colour <span class="mono" id="ad-levels"></span></div>
@@ -101,18 +102,25 @@ export function initAdjustPage() {
               <select id="ad-output"><option value="color">Colour</option><option value="bw">Black &amp; white</option></select>
             </div>
             <div class="row">
+              <span class="muted">Film profile</span>
+              <select id="ad-profile" style="flex:1">
+                <option value="">Auto (from this roll's film)</option>
+                ${(state.filmProfiles || []).map((fp) => `<option value="${esc(fp.name)}" ${p.film_profile === fp.name ? 'selected' : ''}>${esc(fp.name)}</option>`).join('')}
+              </select>
+              ${info('A film profile (made on the Calibration page) gives the frame its film stock\'s base and colour balance, so all frames of that stock invert alike. Auto measures the base between the frames of this strip.')}
+            </div>
+            <div class="row">
               <button id="ad-auto" title="Measure the film base between frames and set black and white points">Auto</button>
               <button id="ad-reset">Reset sliders</button>
             </div>
             <div id="ad-sliders"></div>
           </section>
           <section>
-            <div class="title">Noise</div>
+            <div class="title"><span>Noise ${info('Noise reduction is scaled to the resolution: judge it after a Rescan at the export resolution. Oversampling and passes (Export page: quality and noise removal) remove noise before it is ever amplified.')}</span></div>
             <div id="ad-noise"></div>
             <label class="row" title="Removes isolated dots (dust, hot pixels, single coloured specks)"><input type="checkbox" id="ad-despeckle" ${p.despeckle !== false ? 'checked' : ''}> Remove isolated dots</label>
             <div class="row"><button id="ad-check" title="Find out what kind of noise this frame has">Noise check</button></div>
             <div class="noise-report" id="ad-report">${reportHtml()}</div>
-            <div class="muted">Noise reduction is scaled to the resolution: judge it after a Rescan at the export resolution. Oversampling and passes (Export page: High, Extra, Max) remove noise before it is ever amplified.</div>
           </section>
           <section>
             <div class="title">Copy settings of this frame</div>
@@ -181,8 +189,10 @@ export function initAdjustPage() {
     $('#ad-margin').addEventListener('change', (e) => { state.export.adjust_margin = +e.target.value; schedule(0); });
     $('#ad-export').addEventListener('click', () => scanFrames([{ series, frame, index: series.frames.indexOf(frame) }], $('#ad-export')));
     $('#ad-enabled').addEventListener('change', (e) => { checkpoint(); frame.enabled = e.target.checked; emit('change'); });
-    $('#ad-rotl').addEventListener('click', () => { checkpoint(); frame.up = ROTATE_CCW[frame.up || 'top']; changed(); emit('change'); build(); });
-    $('#ad-rotr').addEventListener('click', () => { checkpoint(); frame.up = ROTATE_CW[frame.up || 'top']; changed(); emit('change'); build(); });
+    for (const b of root.querySelectorAll('#ad-ups [data-up]')) {
+      b.addEventListener('click', () => { checkpoint(); frame.up = b.dataset.up; changed(); emit('change'); build(); });
+    }
+    strip();
     $('#ad-mirror').addEventListener('change', (e) => { checkpoint(); frame.mirror = e.target.checked; changed(); emit('change'); schedule(0); });
     $('#ad-film').addEventListener('change', (e) => {
       checkpoint();
@@ -194,10 +204,22 @@ export function initAdjustPage() {
       showLevels(); schedule(0); changed();
     });
     $('#ad-output').addEventListener('change', (e) => { checkpoint(); p.output = e.target.value; schedule(0); changed(); });
+    $('#ad-profile').addEventListener('change', async (e) => {
+      const name = e.target.value;
+      try {
+        checkpoint();
+        if (!name) Object.assign(p, { film_profile: null, film_base: null, channel_balance: null, levels_low: null, levels_high: null });
+        else Object.assign(p, filmProfileParams(await api.get(`/api/film-params/${encodeURIComponent(name)}?holder_id=${encodeURIComponent(state.holderId)}`)));
+        $('#ad-film').value = p.film_type; $('#ad-output').value = p.output;
+        showLevels(); schedule(0); changed();
+      } catch (err) { toast(err.message, true); }
+    });
     $('#ad-auto').addEventListener('click', async () => {
       if (!state.overview.available) return toast('Run a preview first.');
       try {
-        const res = await api.analyze({ rect: frame.rect, params: p, frame_id: frame.id, strip_rects: series.frames.map((f) => f.rect) });
+        // With a film profile the base is the profile's: only the levels are measured.
+        const strip = p.film_profile ? undefined : series.frames.map((f) => f.rect);
+        const res = await api.analyze({ rect: frame.rect, params: p, frame_id: frame.id, strip_rects: strip });
         checkpoint();
         p.film_base = res.film_base; p.levels_low = res.levels_low; p.levels_high = res.levels_high;
         if (res.base_source === 'rejected') toast('The film between the frames looks too dark to be clear film base, so it was ignored.', true);
@@ -209,6 +231,20 @@ export function initAdjustPage() {
     $('#ad-check').addEventListener('click', () => noiseCheck(series, frame));
     $('#ad-copy-series').addEventListener('click', () => copyTo(frame, [series]));
     $('#ad-copy-all').addEventListener('click', () => copyTo(frame, state.series));
+  }
+
+  // Neighbouring frames in the header: a click shows that frame.
+  function strip() {
+    const el = root.querySelector('#ad-strip');
+    if (!el) return;
+    const all = allFrames();
+    const k = all.findIndex((x) => x.frame === cur()?.frame);
+    const from = Math.max(0, Math.min(k - 4, all.length - 9));
+    el.innerHTML = '';
+    for (const item of all.slice(from, from + 9)) {
+      el.appendChild(thumbButton(item, item.frame === cur()?.frame, () => { noiseResult = null; select(item.series, item.frame); }));
+    }
+    el.querySelector('.sel')?.scrollIntoView({ block: 'nearest', inline: 'center' });
   }
 
   function go(delta) {
@@ -298,7 +334,7 @@ export function initAdjustPage() {
     box.classList.add('loading');
     const ep = effectiveParams(s.series, s.frame);
     const params = showRaw
-      ? { ...DEFAULT_PARAMS, film_type: 'slide', levels_low: [0, 0, 0], levels_high: [1, 1, 1], rotate: ep.rotate, flip_h: ep.flip_h, despeckle: false, denoise_chroma: 0 }
+      ? { ...DEFAULT_PARAMS, film_type: 'slide', levels_low: [0, 0, 0], levels_high: [1, 1, 1], rotate: ep.rotate, flip_h: ep.flip_h, despeckle: false, denoise_chroma: 0, sharpen: 0 }
       : ep;
     const px = Math.min(2400, Math.round(Math.max(box.clientWidth, box.clientHeight) * (window.devicePixelRatio || 1)));
     try {
@@ -396,6 +432,7 @@ export function initAdjustPage() {
   on('page', (p) => { if (p === 'adjust') { shown = cur()?.frame; build(); } });
   on('frame-edited', () => { if (state.page === 'adjust') schedule(); });
   on('overview', () => { if (state.page === 'adjust') build(); });
+  on('thumbs', () => { if (state.page === 'adjust') strip(); });
   return { build };
 }
 

@@ -1,10 +1,59 @@
 NegaScan for Mac (Apple Silicon, macOS 12 or newer).
 
-Everything it needs is inside the app, including the scanner driver: no Homebrew, Python or Terminal.
+Everything it needs is inside the app, including a scanner driver (SANE): no Homebrew, Python or Terminal. With Canon's scanner software installed, it uses Canon's own driver for cleaner film scans.
 
 1. Download `NegaScan-mac-arm64.dmg`, open it and drag NegaScan to Applications.
 2. Open NegaScan. The first time, macOS says it cannot check the app for malicious software, because it is not signed with a paid Apple Developer account. Click Done, then open System Settings > Privacy & Security, scroll down and click **Open Anyway** next to NegaScan. From then on it opens normally.
 3. Switch on the scanner and connect it by USB. If NegaScan does not find it, quit Image Capture and Canon IJ Scan Utility, which can hold on to it.
+
+## What's new in 0.10
+
+- **Cleaner film scans with Canon's own driver.** On a Mac where Canon's scanner software is installed, NegaScan now scans through Canon's driver (via macOS Image Capture) instead of SANE. Canon's driver raises the film exposure itself, as ScanGear and VueScan do; SANE always scanned film at the default exposure, which left dense negatives noisy. On the same B/W negative, one pass with Canon's driver has about 40% less pixel-level noise than two SANE passes, close to VueScan. Up to 9600 dpi and 16 bits per channel, as before.
+  - The film is still scanned plain (not inverted) and inverted by NegaScan; the driver's tone curve is undone, so everything downstream works on linear data as before.
+  - Canon's driver chooses the exposure for each scan, so each frame is brought to the overview's gain before the levels from the overview are applied.
+  - **Do Holder setup once**: Canon's driver measures positions from the corner of the film unit's lit area, so its holder profile is kept apart from SANE's.
+  - If Canon's driver finds no scanner, NegaScan falls back to SANE (bundled, as before).
+
+## What's new in 0.9.2
+
+- **File names** default to `R01-F05_2400dpi_9passes_26-12-02-18-30.tif`: roll, frame, saved resolution, passes, and the date and time the file was saved (new field `{datetime}`, yy-mm-dd-hh-mm). Labels drop the segment number: R01-F05. Your earlier name pattern is replaced once by the new default; type your own again if you prefer it.
+- **Two rolls in the holder.** Tick "Two rolls in the holder, one per slit" (Preview or Select) when the slits hold different film, say colour in slit 1 and B&W in slit 2. Each slit gets its own roll number, film type and film profile: the preview shows each slit as its own film, frames are found with each slit's film, each roll counts its own frames (R01-F07 beside R2520-F03), and file names use each frame's roll. On the Calibration page, a film profile can be used for slit 1 or slit 2. When new film goes into one slit, NegaScan asks for its roll number (keep it for the next strip of the same roll).
+- **Sharper scans** (picked in a blind test on real colour and B&W film):
+  - Passes are lined up exactly (to about 0.01 pixel) and moved with a sharp (Lanczos) filter. Before, they could be up to a pixel out, and each was softened when moved, which also made grain look lower than it was.
+  - The sensor's red and blue lines see the film a fraction of a pixel away from green (on this scanner red about +0.5 to +0.8 px, blue about −0.3 to −0.4 px at 4800 dpi): every export now measures this on the most detailed parts of the frame and moves red and blue onto green. The figures are in the settings file (channel_offsets_px).
+  - New frames get Sharpen 0.8. Frames already marked keep their setting (Adjust, or Copy settings → to all frames).
+- **Scanner map** redrawn from photos of the real scanner: it stands with its short side towards you, hinge at the back and buttons at the front; slit 1 is on the right, slit 2 on the left, and the film runs from the hinge end towards you. The arrow mark on the glass (the scanner's origin) is drawn at the back right. Turn/Align settings made for the old drawing are reset.
+
+## What's new in 0.9.1
+
+- **Export, noise removal:**
+  - The chart shows the value at every pass, and the table of measured and fitted noise is shown next to it (Hide table to fold it). The chart is drawn at the width it has, so nothing is cut off, and its hover readout works.
+  - **Where to look:** click or drag on the small picture of the frame to choose which 3 mm to look at, pass by pass. NegaScan keeps the passes of the latest export on disk while there is room (deleted at the next export or when the app quits), so any spot can be seen after any number of passes, also in the matrix.
+  - The matrix has quality rising from left to right and noise removal from bottom to top: the top right cell is the best of both. The contact sheet (_matrix.jpg) is laid out the same way.
+  - **Pause** holds the export before the next pass or frame (Resume goes on); **Stop after this frame** finishes and saves the frame being scanned, then stops. Cancel still stops at once.
+- **File names:** the fields ({roll}, {frame_no}, {date}, {noise}...) are listed under the File names box with their value for the selected frame; a click puts one where the cursor is, also in a frame's own name.
+- **Frame numbers run along the roll.** Segments carry on counting after the one before (S2 starts at F07 after six frames), and each segment can count from either end (Numbers rise ▶ / ◀) or start at a number you type.
+- **New film in the holder:** after a preview, if the film in a window looks different from the last preview, NegaScan asks whether you put new strips in (window 1, window 2 or both). The segments taken out keep their numbers (shown under Roll, with how many were saved), and the frames found on the new film carry on from the next number. The same is on the Select page: New film in the holder…
+
+## What's new in 0.9
+
+- **Calibration page** (optional, before Preview): holder setup and sensor calibration moved here from Preview. New: **film profiles**. Scan the film unit, pick an area of pictures, bare glass and the gap between two frames, name it (e.g. Portra 400) and save: NegaScan measures the lamp, the film base (orange mask) and the stock's colour balance. Choose the profile on Adjust, or "Use for this roll", and frames of that stock invert alike.
+- **Preview: where is what.** A map of the scanner seen from above, next to your laptop: the holder in the middle of the glass, the slit on screen highlighted, with an arrow from the end shown first on screen (Start) to the other (End). The preview shows matching START/END marks. Move the scanner to where it stands; Align flips the slits if needed.
+- **Select:** frames found automatically are no longer linked (each moves and resizes on its own). Width, height and position moved to a small card on the preview for the selected frame. The top of the picture is picked with four arrows.
+- **Adjust:** a mini filmstrip of the neighbouring frames in the header; four arrows for the top of the picture.
+- **Export:**
+  - Noise removal now shows, for each frame, the noise measured after every pass (from the odd against the even passes), a 1/√n fit, the goal and the number of passes the fit says it needs, plus the same 3 mm of the frame at 100% after each pass, with a slider.
+  - **Compare matrix…** scans the selected frame once per quality and saves it at each noise removal level as soon as that level would stop: a grid on the page and a contact sheet (_matrix.jpg) of the same film area in every cell.
+  - Long explanations are behind ⓘ icons.
+- The app always loads its current scripts after an update (no stale copies from the previous version).
+
+## What's new in 0.8
+
+- **Noise removal** (Export page): Off, Light, Medium, Strong, Max or Custom, chosen like the quality. NegaScan scans each frame several times and, after each pass, measures how much random noise is left from how the passes differ; it stops as soon as the noise is below the level's goal (or at the level's most passes). The noise is measured on 2400 ppi pixels of film, so a level gives the same result at any resolution. Film grain stays: it is part of the picture. Each file's status shows the passes used and the noise reached.
+- **Compare noise removal…** (Export page): scans the selected frame at one resolution and saves it after 1, 2, 4, 8... passes, as separate files ending in _1pass, _2passes..., with the noise measured for each.
+- **Calibration works with the 35mm holder**: holder setup no longer takes the bare glass beside the holder for a film window. That made calibration fail with "brighter than the sensor can measure". Settings saved by older versions are cleaned up automatically: run Holder setup again once.
+- **Find frames** works when a strip fills a slit end to end: the clear film between frames was taken for bare glass, so every gap looked like a cut and most frames were lost. Dense film (a bright sky, the fogged leader) is no longer taken for holder plastic, and blank film such as the leader gets no frames.
+- **Noise check** no longer mistakes film grain and lamp texture for sensor streaks (it used to suggest calibrating when the noise was random).
 
 ## What's new in 0.7.2
 

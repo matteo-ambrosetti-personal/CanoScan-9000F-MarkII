@@ -81,6 +81,10 @@ class ProcessingParams(BaseModel):
     despeckle: bool = True  # remove isolated bright/dark/coloured dots
     shadows: float = 0.0  # -1..1 lift (or deepen) dark tones
     highlights: float = 0.0  # -1..1 recover (or brighten) light tones
+    # Film profile (Calibration page): each colour's density spread relative to
+    # green, fixed for the stock instead of guessed from each picture.
+    channel_balance: Optional[list[float]] = None
+    film_profile: Optional[str] = None  # the profile's name, for display
 
 
 class Device(BaseModel):
@@ -117,6 +121,7 @@ class PreviewRequest(BaseModel):
     source: Optional[str] = None
     dpi: int = 150
     area: Optional[Rect] = None
+    holder_id: Optional[str] = None  # to tell, window by window, whether the film was changed since the last preview
 
 
 class FramePreviewRequest(BaseModel):
@@ -154,6 +159,7 @@ class SnapRequest(BaseModel):
 class FindFramesRequest(BaseModel):
     holder_id: str
     film_type: str = "color_negative"
+    film_types: list[str] = []  # per window, when the slits hold different film (default: film_type)
     windows: list[Rect] = []  # default: the holder profile's windows
 
 
@@ -168,12 +174,21 @@ class FrameJob(BaseModel):
     dpi: Optional[int] = None  # saved resolution
     scan_dpi: Optional[int] = None  # resolution the scanner reads (>= dpi to oversample)
     passes: Optional[int] = None  # scans averaged together
+    noise_target: Optional[float] = None  # keep scanning passes until the noise is below this (0 = off)
+    max_passes: Optional[int] = None
+    noise: Optional[str] = None  # noise removal level name, for {noise} in file names
+    # Noise comparison: scan max(save_passes) passes and save the average after each of these counts.
+    save_passes: list[int] = []
+    # Matrix export: one file per noise removal level ([{name, target, max_passes}]), from one run of passes.
+    save_levels: list[dict] = []
     format: Optional[ExportFormat] = None
     depth: Optional[Literal[8, 16]] = None
     name: Optional[str] = None  # file name template for this frame
     quality: Optional[str] = None  # preset name, for {quality} in file names
     segment: Optional[int] = None
     frame_no: Optional[str] = None  # printed frame number, e.g. "12A"
+    n: Optional[int] = None  # running number of the frame in the roll ({n})
+    roll: Optional[str] = None  # the frame's roll, when the holder has film from two rolls (default: the job's)
 
 
 class ScanJobRequest(BaseModel):
@@ -186,11 +201,14 @@ class ScanJobRequest(BaseModel):
     save_sidecar: bool = False  # settings .json in <output>/settings/
     scan_dpi: Optional[int] = None  # default: same as dpi
     passes: int = 1
+    noise_target: Optional[float] = None  # noise removal goal (see quality.NOISE_LEVELS); None/0 = off
+    max_passes: int = 8
+    noise: str = "off"
     use_calibration: bool = True
     jpeg_quality: int = 95
     output_dir: str
     roll: str = "roll"
-    filename_template: str = "{roll}_{strip}-{frame:02d}"
+    filename_template: str = "R{roll}-F{frame_no}_{dpi}dpi_{passes}_{datetime}"
     frames: list[FrameJob]
 
 
@@ -222,6 +240,13 @@ class HolderSetupRequest(BaseModel):
     calibrate_dpis: list[int] = []
 
 
+class FilmProfileMeasureRequest(BaseModel):
+    film: Rect  # pictures on the film
+    bare: Rect  # no film: bare glass
+    gap: Rect  # clear film between two frames
+    film_type: str = "color_negative"
+
+
 class NoiseCheckRequest(BaseModel):
     rect: Rect
     params: ProcessingParams
@@ -235,3 +260,5 @@ class EstimateRequest(BaseModel):
     dpi: int
     passes: int = 1
     format: str = "tiff16"
+    noise_target: Optional[float] = None
+    max_passes: Optional[int] = None

@@ -17,6 +17,22 @@ export const EDGE_AT_TOP = { 0: 'top', 90: 'left', 180: 'bottom', 270: 'right' }
 export const planDefaults = { up: 'top' };
 export function setViewRotation(r) { planDefaults.up = EDGE_AT_TOP[((r % 360) + 360) % 360] || 'top'; }
 
+// Arrow for a frame edge (the top of the picture) as seen in the view turned by ``rotation``.
+const EDGE_NORMALS = { top: [0, -1], right: [1, 0], bottom: [0, 1], left: [-1, 0] };
+export function edgeArrow(up, rotation = 0) {
+  const [x, y] = EDGE_NORMALS[up || 'top'];
+  const r = ((rotation % 360) + 360) % 360;
+  const [u, v] = r === 90 ? [-y, x] : r === 180 ? [-x, -y] : r === 270 ? [y, -x] : [x, y];
+  if (Math.abs(u) > Math.abs(v)) return u > 0 ? '▶' : '◀';
+  return v > 0 ? '▼' : '▲';
+}
+
+// The four edges in screen order (up, right, down, left) for the view turned by ``rotation``.
+export function edgesOnScreen(rotation = 0) {
+  const order = ['▲', '▶', '▼', '◀'];
+  return ['top', 'right', 'bottom', 'left'].sort((a, b) => order.indexOf(edgeArrow(a, rotation)) - order.indexOf(edgeArrow(b, rotation)));
+}
+
 export const cx = (r) => r.x + r.w / 2;
 export const cy = (r) => r.y + r.h / 2;
 const round = (v) => Math.round(v * 100) / 100;
