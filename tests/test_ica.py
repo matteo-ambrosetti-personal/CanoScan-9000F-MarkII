@@ -255,3 +255,34 @@ def test_frame_scans_follow_the_overview_gain(tmp_path, monkeypatch):
         a = frame.image.astype(np.float32).mean()
         b = crop_mm(ov.image, ov.area, ov.dpi, r).astype(np.float32).mean()
         assert abs(a / b - 1) < 0.05
+
+
+def test_driver_callbacks_match_apples_protocol():
+    """PyObjC 13 checks each callback against Apple's own declaration (a BOOL is 'B' on Apple
+    silicon); a hand-written signature that differs stopped Canon's driver from loading at all."""
+    pytest.importorskip("ImageCaptureCore")
+    from negascan.scanner import ica_helper
+
+    ns = ica_helper._objc()
+    browser = ns["BrowserDelegate"].alloc().init()
+    browser.deviceBrowser_didAddDevice_moreComing_(None, "a scanner", False)
+    assert browser.devices == ["a scanner"] and browser.enumerated
+
+
+def test_source_folder_finds_negascans_own_sane(tmp_path, monkeypatch):
+    """Run from the source folder (not the built app), NegaScan uses the SANE copy the build
+    takes, or the installed app's, with its configuration, before looking on the PATH."""
+    from negascan.scanner import sane_cli
+
+    root = tmp_path / "sane"
+    (root / "bin").mkdir(parents=True)
+    (root / "etc" / "sane.d").mkdir(parents=True)
+    (root / "bin" / "scanimage").write_text("")
+    monkeypatch.delenv("NEGASCAN_SCANIMAGE", raising=False)
+    monkeypatch.delenv("SANE_CONFIG_DIR", raising=False)
+    monkeypatch.setattr(sane_cli, "source_sane_dirs", lambda: [str(root)])
+    assert sane_cli.find_scanimage() == str(root / "bin" / "scanimage")
+    import os
+    assert os.environ["SANE_CONFIG_DIR"] == str(root / "etc" / "sane.d")
+    monkeypatch.setenv("NEGASCAN_SCANIMAGE", "/somewhere/scanimage")  # an explicit choice still wins
+    assert sane_cli.find_scanimage() == "/somewhere/scanimage"

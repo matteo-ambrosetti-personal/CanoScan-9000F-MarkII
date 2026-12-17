@@ -6,6 +6,11 @@ Everything it needs is inside the app, including a scanner driver (SANE): no Hom
 2. Open NegaScan. The first time, macOS says it cannot check the app for malicious software, because it is not signed with a paid Apple Developer account. Click Done, then open System Settings > Privacy & Security, scroll down and click **Open Anyway** next to NegaScan. From then on it opens normally.
 3. Switch on the scanner and connect it by USB. If NegaScan does not find it, quit Image Capture and Canon IJ Scan Utility, which can hold on to it.
 
+## What's new in 0.10.1
+
+- **Canon's driver loads again.** With PyObjC 13, NegaScan's connection to Canon's driver was refused before it could look for the scanner (one callback declared its yes/no argument differently from Apple's definition), so NegaScan said "Real scanner unavailable". The callbacks now take their types from Apple's own definition.
+- Run from the source folder ("Run NegaScan (latest).command"), NegaScan now finds its own SANE driver (the copy in build/sane, or the one inside an installed NegaScan.app) when Canon's driver isn't there, and the launcher installs the Python parts for Canon's driver if they are missing.
+
 ## What's new in 0.10
 
 - **Cleaner film scans with Canon's own driver.** On a Mac where Canon's scanner software is installed, NegaScan now scans through Canon's driver (via macOS Image Capture) instead of SANE. Canon's driver raises the film exposure itself, as ScanGear and VueScan do; SANE always scanned film at the default exposure, which left dense negatives noisy. On the same B/W negative, one pass with Canon's driver has about 40% less pixel-level noise than two SANE passes, close to VueScan. Up to 9600 dpi and 16 bits per channel, as before.

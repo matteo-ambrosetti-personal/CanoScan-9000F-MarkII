@@ -51,7 +51,8 @@ def _objc():
         from Foundation import NSURL, NSDate, NSDefaultRunLoopMode, NSMakeRect, NSObject, NSRunLoop
     except ImportError as e:  # pragma: no cover - macOS only
         raise HelperError(
-            "ImageCaptureCore is not available (macOS only; install pyobjc-framework-ImageCaptureCore)"
+            f"ImageCaptureCore is not available ({e}). It needs macOS and PyObjC: "
+            "pip install pyobjc-core pyobjc-framework-Cocoa pyobjc-framework-ImageCaptureCore"
         ) from e
 
     def protocols(*names):
@@ -63,7 +64,15 @@ def _objc():
                 pass
         return out
 
-    class NegaScanBrowserDelegate(NSObject, protocols=protocols("ICDeviceBrowserDelegate")):
+    browser_protocols = protocols("ICDeviceBrowserDelegate")
+
+    def bool_last(fn):
+        # With the formal protocol PyObjC takes each method's exact signature from it (BOOL is
+        # 'B' on Apple silicon, 'c' on Intel) and checks ours against it, so give none. Without
+        # it, say the last argument is a BOOL ('Z': PyObjC's own code for one).
+        return fn if browser_protocols else objc.typedSelector(b"v@:@@Z")(fn)
+
+    class NegaScanBrowserDelegate(NSObject, protocols=browser_protocols):
         def init(self):
             self = objc.super(NegaScanBrowserDelegate, self).init()
             if self is None:
@@ -72,13 +81,13 @@ def _objc():
             self.enumerated = False
             return self
 
-        @objc.typedSelector(b"v@:@@Z")
+        @bool_last
         def deviceBrowser_didAddDevice_moreComing_(self, browser, device, more):
             self.devices.append(device)
             if not more:
                 self.enumerated = True
 
-        @objc.typedSelector(b"v@:@@Z")
+        @bool_last
         def deviceBrowser_didRemoveDevice_moreGoing_(self, browser, device, more):
             self.devices = [d for d in self.devices if d is not device]
 

@@ -153,15 +153,27 @@ def bundled_sane_dir() -> Optional[str]:
     return None
 
 
+def source_sane_dirs() -> list[str]:
+    """SANE that NegaScan run from its source folder can use: the copy the app build
+    takes (build/sane in the checkout), then the one inside an installed NegaScan.app."""
+    repo = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    roots = [os.path.join(repo, "build", "sane")]
+    for apps in ("/Applications", os.path.expanduser("~/Applications")):
+        roots.append(os.path.join(apps, "NegaScan.app", "Contents", "Resources", "sane"))
+    return [os.path.abspath(r) for r in roots if os.path.exists(os.path.join(r, "bin", "scanimage"))]
+
+
 def find_scanimage() -> Optional[str]:
     env = os.environ.get("NEGASCAN_SCANIMAGE")
     if env:
         return env
     bundled = bundled_sane_dir()
-    if bundled:
-        # Point SANE at the configuration that ships with the app.
-        os.environ.setdefault("SANE_CONFIG_DIR", os.path.join(bundled, "etc", "sane.d"))
-        return os.path.join(bundled, "bin", "scanimage")
+    for root in ([bundled] if bundled else source_sane_dirs()[:1]):
+        # Point SANE at the configuration that ships with it.
+        conf = os.path.join(root, "etc", "sane.d")
+        if os.path.isdir(conf):
+            os.environ.setdefault("SANE_CONFIG_DIR", conf)
+        return os.path.join(root, "bin", "scanimage")
     p = shutil.which("scanimage")
     if p:
         return p
