@@ -5,6 +5,7 @@ export const DEFAULT_PARAMS = {
   exposure: 0, brightness: 0, contrast: 0, gamma: 1, black: 0, white: 1, temperature: 0, tint: 0,
   saturation: 1, sharpen: 0.8, crop_inset: 0, denoise_chroma: 0.5, denoise_luma: 0, despeckle: true,
   shadows: 0, highlights: 0, channel_balance: null, film_profile: null,
+  tone: 'natural', // 'natural': as Canon's driver (Image Capture); 'print': NegaScan's older, punchier curve
 };
 
 // e.g. R01-F05_2400dpi_9passes_26-12-02-18-30 (export.py has the same default).
@@ -107,9 +108,20 @@ export function holderProfile() {
 }
 
 // Settings for new frames; ``win`` is the holder slit they are in (its film may differ).
+// The scanner's own macOS driver (Canon's, through Image Capture): it calibrates by itself.
+export function canonDriver() { return String(state.device || '').startsWith('ica:'); }
+
+// Sharpen for new frames. Canon's driver at 4800 dpi saved at 2400 is already as sharp as
+// Image Capture: 0.3 adds detail with no more noise than Image Capture's (picked on the user's
+// film, Dec 2026). SANE scans are softer: 0.8, picked in the blind test (0.9.2).
+export function defaultSharpen() { return canonDriver() ? 0.3 : 0.8; }
+
+// A parameter's default for this scanner (Reset).
+export function defaultValue(key) { return key === 'sharpen' ? defaultSharpen() : DEFAULT_PARAMS[key]; }
+
 export function defaultParams(win = null) {
   const { filmType, filmProfile } = slitFilm(win);
-  const p = { ...structuredClone(DEFAULT_PARAMS), film_type: filmType, output: filmType === 'bw_negative' ? 'bw' : 'color' };
+  const p = { ...structuredClone(DEFAULT_PARAMS), film_type: filmType, output: filmType === 'bw_negative' ? 'bw' : 'color', sharpen: defaultSharpen() };
   if (filmProfile?.params && filmType !== 'slide') Object.assign(p, filmProfileParams(filmProfile.params));
   return p;
 }

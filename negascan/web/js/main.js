@@ -98,7 +98,9 @@ function applySession(data, { layoutOnly = false } = {}) {
   }
   state.series = loaded.map((s, i) => {
     const series = { ...newSeries({ colorIndex: i }), ...s };
-    series.frames = s.frames.map((f) => normalizeFrame({ ...f, params: { ...defaultParams(), ...((!layoutOnly && f.params) || {}) } }, series));
+    // Frames adjusted before 0.11 keep the tone curve they were adjusted with.
+    const kept = (f) => (!layoutOnly && f.params ? { tone: 'print', ...f.params } : {});
+    series.frames = s.frames.map((f) => normalizeFrame({ ...f, params: { ...defaultParams(), ...kept(f) } }, series));
     return series;
   });
   state.sel = null;

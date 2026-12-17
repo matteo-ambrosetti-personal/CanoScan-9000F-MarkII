@@ -5,8 +5,8 @@
 import { state, on, emit, holderProfile } from './state.js';
 
 const STEPS = [
-  ['calibration', 'Calibration', 'Optional: set up each holder once (its film windows and the sensor), and measure a film profile once per film stock.', true],
-  ['preview', 'Preview', 'Load the film holder, pick holder and film, then press Preview. The map shows which slit is on screen and which way it runs.'],
+  ['calibration', 'Calibration', 'Optional: the first preview finds the holder\'s film windows by itself. Here you can correct them by hand, and measure a film profile once per film stock.', true],
+  ['preview', 'Preview', 'Load the film holder, pick holder and film, then press Preview: NegaScan finds the frames by itself. The map shows which slit is on screen and which way it runs.'],
   ['select', 'Select', 'Choose how to select, press Start selecting, and mark the frames. Each frame gets its own row, labelled by roll and frame (R01-F05).'],
   ['adjust', 'Adjust', 'One frame at a time: Auto, tone, colour and noise. Rescan at a higher resolution to judge detail and noise.'],
   ['export', 'Export', 'Quality, noise removal, format and names for the roll, with per-frame changes in the table. Export all, one, or compare.'],

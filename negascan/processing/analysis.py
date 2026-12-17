@@ -11,6 +11,7 @@ from .pipeline import Resolved, as_float_rgb, crop_inset, downsample, to_working
 LOW_PCT = 0.5
 HIGH_PCT = 99.5
 BORDER_PCT = 4.0  # ignore this much of each side when measuring a frame
+LEVELS_DPI = 150  # levels are read at this scale (the default preview's), whatever the scan's resolution
 
 
 def crop_mm(img: np.ndarray, img_area: Rect, dpi: float, rect: Rect) -> np.ndarray:
@@ -76,6 +77,51 @@ def frame_interior(img: np.ndarray, params: ProcessingParams) -> np.ndarray:
     return crop_inset(img, BORDER_PCT)
 
 
+PLASTIC_MARGIN = 0.3  # density above the middle of the picture's densest part that marks holder plastic
+PLASTIC_DENSITY = 2.3  # and denser than this (vs the lamp): a bright sky at a frame's edge is not plastic
+MAX_TRIM = 0.2  # never trim more than this much of a side
+
+
+def plastic_edges(f: np.ndarray) -> tuple[int, int, int, int]:
+    """Where holder plastic along the edges of a frame sample ends: ``(y0, y1, x0, x1)``.
+
+    A box drawn a little wider than the film takes in the holder's edge: plastic
+    is far denser than any picture, so it would set the white point of a
+    negative and turn the whole frame dark and flat. Canon's driver ignores it;
+    so does this. ``f`` is float RGB; lines are trimmed from the outside in
+    while their median density is well above the densest part of the middle,
+    plus one more line where any were (the line half on the plastic).
+    """
+    h, w = f.shape[:2]
+    if h < 8 or w < 8:
+        return 0, h, 0, w
+    d = -np.log10(np.maximum(f.mean(axis=-1), 1.0 / 65535))
+    mid = d[h // 4: h - h // 4, w // 4: w - w // 4]
+    limit = max(float(np.percentile(mid, 99.5)) + PLASTIC_MARGIN, PLASTIC_DENSITY)
+    rows, cols = np.median(d, axis=1), np.median(d, axis=0)
+
+    def cut(line: np.ndarray) -> tuple[int, int]:
+        n = len(line)
+        most = int(n * MAX_TRIM)
+        a = 0
+        while a < most and line[a] > limit:
+            a += 1
+        b = n
+        while n - b < most and line[b - 1] > limit:
+            b -= 1
+        return a + (a > 0), b - (b < n)
+
+    y0, y1 = cut(rows)
+    x0, x1 = cut(cols)
+    return y0, y1, x0, x1
+
+
+def trim_plastic(f: np.ndarray) -> np.ndarray:
+    """``f`` without the holder plastic along its edges (see :func:`plastic_edges`)."""
+    y0, y1, x0, x1 = plastic_edges(f)
+    return f[y0:y1, x0:x1]
+
+
 VALID_MIN = 4 / 65535  # below this a pixel is "no data" (dead column, holder edge)
 VALID_MAX = 0.995  # above this it is clipped / direct light
 
@@ -104,14 +150,40 @@ def plausible_base(base: Optional[np.ndarray]) -> bool:
     return 0.02 <= lum <= 0.99
 
 
+def levels_sample(raw_frame: np.ndarray, params: ProcessingParams, dpi: Optional[float] = None) -> np.ndarray:
+    """The pixels auto levels are measured on, as float RGB.
+
+    With ``dpi`` the frame is first averaged down to ``LEVELS_DPI``: a finer
+    scan has more extreme single pixels (grain, sensor noise), so the same
+    frame would otherwise get a wider black-to-white range from a 4800 dpi
+    scan than from the 600 dpi preview, and look different once exported.
+    """
+    inner = frame_interior(raw_frame, params)
+    if params.film_type != "slide":
+        # Cut the plastic off at (close to) full resolution, before any averaging
+        # can blend its edge into the film.
+        h, w = inner.shape[:2]
+        probe = stride_sample(inner, 1600)
+        y0, y1, x0, x1 = plastic_edges(as_float_rgb(probe))
+        sy, sx = h / probe.shape[0], w / probe.shape[1]
+        inner = inner[int(np.ceil(y0 * sy)): int(y1 * sy), int(np.ceil(x0 * sx)): int(x1 * sx)]
+    if dpi:
+        k = max(1, int(round(float(dpi) / LEVELS_DPI)))
+        h, w = inner.shape[:2]
+        if k > 1 and min(h, w) >= 4 * k:
+            inner = downsample(inner, int(np.ceil(max(h, w) / k)))
+    return as_float_rgb(stride_sample(inner, 800))
+
+
 def resolve(
-    raw_frame: np.ndarray, params: ProcessingParams, film_base: Optional[np.ndarray] = None
+    raw_frame: np.ndarray, params: ProcessingParams, film_base: Optional[np.ndarray] = None,
+    dpi: Optional[float] = None,
 ) -> Resolved:
     """Lock film base and levels for a frame; values given in params win over automatic ones.
 
     Percentiles are taken over valid pixels only, so a few zero columns or
     clipped holes cannot set the white or black point (which used to turn
-    whole exports black).
+    whole exports black). ``dpi``: the frame's resolution (see ``levels_sample``).
     """
     base = np.array(params.film_base, dtype=np.float32) if params.film_base else film_base
     if base is not None and (params.film_type == "slide" or not plausible_base(base)):
@@ -120,7 +192,7 @@ def resolve(
     have_high = params.levels_high is not None and len(params.levels_high) == 3
     if have_low and have_high:
         return Resolved(base, np.array(params.levels_low, np.float32), np.array(params.levels_high, np.float32))
-    f = as_float_rgb(stride_sample(frame_interior(raw_frame, params), 800))
+    f = levels_sample(raw_frame, params, dpi)
     mask = valid_mask(f)
     work = to_working(f, params, base)[mask].reshape(-1, 3)
     if params.film_type == "slide" or params.film_type == "bw_negative":
@@ -239,5 +311,20 @@ def holder_windows(windows: list[Rect], holder_id: str, area: Optional[Rect] = N
 
             pairs = [(a, b) for i, a in enumerate(slits) for b in slits[i + 1:]]
             slits = list(min(pairs, key=lambda p: (round(mismatch(*p), 1), -(p[0].w * p[0].h + p[1].w * p[1].h))))
-        return sorted(slits, key=lambda w: (w.x, w.y))
+        return match_slits(sorted(slits, key=lambda w: (w.x, w.y)))
     return windows
+
+
+def match_slits(slits: list[Rect]) -> list[Rect]:
+    """The 35mm holder's two slits are cut alike. Very dense film can look like
+    plastic and hide part of a slit, so both get the full length either shows."""
+    if len(slits) != 2:
+        return slits
+    a, b = slits
+    if a.h >= a.w and b.h >= b.w:  # side by side, running down the film unit
+        y0, y1 = min(a.y, b.y), max(a.y + a.h, b.y + b.h)
+        return [a.model_copy(update={"y": y0, "h": y1 - y0}), b.model_copy(update={"y": y0, "h": y1 - y0})]
+    if a.w > a.h and b.w > b.h:
+        x0, x1 = min(a.x, b.x), max(a.x + a.w, b.x + b.w)
+        return [a.model_copy(update={"x": x0, "w": x1 - x0}), b.model_copy(update={"x": x0, "w": x1 - x0})]
+    return slits

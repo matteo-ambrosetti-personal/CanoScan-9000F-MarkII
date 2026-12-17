@@ -2,7 +2,7 @@
 // calibrate the sensor across them; once per film stock, measure a film
 // profile (the film base and colour balance) from three areas picked on a scan.
 
-import { state, emit, on, toast, holder, holderProfile, dialog, info, allFrames, checkpoint, filmProfileParams, twoRolls, slitFilm } from './state.js';
+import { state, emit, on, toast, holder, holderProfile, dialog, info, allFrames, checkpoint, filmProfileParams, twoRolls, slitFilm, canonDriver } from './state.js';
 import { useProfileFor } from './film-slits.js';
 
 // Slits whose film uses a profile (slit 0 only, with one roll in the holder).
@@ -56,7 +56,7 @@ export function initCalibrationPage() {
     const picks = state.picks || {};
     const ready = ['film', 'bare', 'gap'].every((k) => picks[k]);
     root.innerHTML = `
-      <div class="optional-banner">Optional ${info('Nothing here is needed to scan. Set up each holder once (NegaScan then previews only its film windows), and measure a film profile once per film stock for steadier colours.')}</div>
+      <div class="optional-banner">Optional ${info('Nothing here is needed to scan: the first preview finds the holder\'s film windows by itself, and Canon\'s driver calibrates the scanner before every scan. Here you can correct the windows by hand and measure a film profile once per film stock for steadier colours.')}</div>
       <section>
         <div class="title">Holder setup <span class="muted">${esc(holder()?.name || '')}</span></div>
         <div class="muted">Once per holder, with the holder empty ${info('Put the EMPTY film holder in (no film), take the white cover (document mat) out of the lid and close the lid. NegaScan finds the holder\'s film windows and calibrates the sensor across them.')}</div>
@@ -80,6 +80,7 @@ export function initCalibrationPage() {
       </section>
       <section>
         <div class="title">Sensor calibration</div>
+        ${canonDriver() ? '<div class="muted">Not needed with Canon\'s driver: it calibrates the scanner before every scan.</div>' : ''}
         <div class="mono" id="cb-cal-status">${calText()}</div>
         <div class="row"><button id="cb-cal-film" ${wins.length ? '' : 'disabled'}>Calibrate from the film…</button>
           ${info('If the empty holder is too bright for the sensor, calibrate on the clear film between two frames instead: load a strip of negatives, scan, then press this.')}</div>

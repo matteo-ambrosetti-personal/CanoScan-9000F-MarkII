@@ -47,6 +47,20 @@ async function findPieces(only = null) {
   return only ? pieces.filter((pc) => only.includes(pc.window)) : pieces;
 }
 
+// After a preview, with nothing marked yet: mark the frames found in the holder's
+// windows, so the usual case needs no clicking. Returns how many were found.
+export async function autoFindFrames() {
+  if (!holderProfile().windows?.length || !state.overview.available) return 0;
+  if (state.series.some((s) => s.frames.length)) return 0;
+  const pieces = await findPieces();
+  if (!pieces.length) return 0;
+  checkpoint();
+  state.series = seriesFromPieces(pieces, state.earlier.length);
+  select(state.series[0], state.series[0].frames[0]);
+  emit('change');
+  return pieces.reduce((a, pc) => a + pc.rects.length, 0);
+}
+
 function windowOfSeries(s) {
   const f = s.frames[0];
   return f ? windowIndexOf(f.rect) : (s.window ?? null);

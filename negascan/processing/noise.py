@@ -81,7 +81,7 @@ def check(raw: np.ndarray, params: ProcessingParams, dpi: float) -> dict:
     if not tiles or h < 4 * tile or w < 4 * tile:
         return {"ok": False, "verdict": ["The frame is too small to analyse; scan a sharper preview first."]}
 
-    res = resolve(raw, params)
+    res = resolve(raw, params, dpi=dpi)
     out = render(raw, params.model_copy(update={"rotate": 0, "flip_h": False, "flip_v": False, "crop_inset": 0}),
                  res, dpi=dpi)
     oh, ow = out.shape[:2]

@@ -31,7 +31,7 @@ export function presetButtons(id, current) {
     const ok = presetAvailable(k);
     const p = presets()[k] || {};
     const tip = ok ? `${p.scan_dpi} dpi scan${p.passes > 1 ? ` × ${p.passes}` : ''}, saved at ${p.dpi} dpi, ${formatName(p.format)}` : unavailableNote();
-    return `<button data-p="${k}" class="${current === k ? 'on' : ''}" ${ok ? '' : 'disabled'} title="${tip}">${presetLabel(k)}</button>`;
+    return `<button data-p="${k}" class="${current === k ? 'on' : ''}" ${ok ? '' : 'disabled'} title="${p.recommended ? 'Recommended: ' : ''}${tip}">${presetLabel(k)}${p.recommended ? ' ★' : ''}</button>`;
   }).join('')}</div>`;
 }
 

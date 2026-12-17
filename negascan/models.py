@@ -85,6 +85,9 @@ class ProcessingParams(BaseModel):
     # green, fixed for the stock instead of guessed from each picture.
     channel_balance: Optional[list[float]] = None
     film_profile: Optional[str] = None  # the profile's name, for display
+    # How negatives are turned into tones: "natural" follows Canon's own driver
+    # (what Image Capture saves); "print" is NegaScan's older, punchier curve.
+    tone: Literal["natural", "print"] = "natural"
 
 
 class Device(BaseModel):

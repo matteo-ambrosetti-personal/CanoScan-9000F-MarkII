@@ -6,6 +6,27 @@ Everything it needs is inside the app, including a scanner driver (SANE): no Hom
 2. Open NegaScan. The first time, macOS says it cannot check the app for malicious software, because it is not signed with a paid Apple Developer account. Click Done, then open System Settings > Privacy & Security, scroll down and click **Open Anyway** next to NegaScan. From then on it opens normally.
 3. Switch on the scanner and connect it by USB. If NegaScan does not find it, quit Image Capture and Canon IJ Scan Utility, which can hold on to it.
 
+## What's new in 0.11
+
+**Canon's driver, with nothing to set up, and Image Capture's look.** Load the film, press Preview, then Export. Checked against Image Capture on the same three B/W frames, same driver, same scanner.
+
+- **No holder setup.** The first preview of the whole film area finds the holder's slits by itself (film is far brighter than the holder's plastic, even where the film is dense) and keeps them; later previews show only the slits.
+  - Slits set up by hand on the Calibration page are never replaced.
+  - Unticking "Only the film windows" previews the whole area again and refines the slits.
+- **Frames found after the preview.** With nothing marked yet, the frames in the slits are marked straight away. The fogged leader after the last picture is no longer taken for a frame.
+- **No calibration needed.** Canon's driver calibrates the scanner before every scan. Its own extra calibration option made frames noisier and slower in tests, so it stays off. NegaScan's sensor calibration stays on the Calibration page, for SANE.
+- **Tones as Image Capture.** The new default tone, **Natural**, follows the curve of Canon's own driver, measured on the same film.
+  - The exported frames match Image Capture's files to within 1% (median), with no adjustment.
+  - **Print** (Adjust, Film & colour) is the older, darker curve with more contrast. Frames from earlier sessions keep Print.
+- **Exports match the preview.** Canon's driver exposes a single frame differently from a preview of the whole area, and not only by a gain: in density, frame = 0.87 × preview − 0.37. Each frame scan is now brought back to the preview along that line, so levels taken from the preview fit it.
+- **Holder plastic no longer darkens a frame.** A frame box drawn a little wider than the film took in the holder's edge, whose density set the white point and made the frame dark and flat. Plastic along the edges is now left out.
+- **Levels read the same at any resolution.** They are measured at 150 dpi whatever the scan, so a 4800 dpi scan gets the same black and white points as the preview.
+- **High is the recommended quality** (★): a 4800 dpi scan averaged down to 2400 dpi, about 1.6 min per frame. On the same frames it measured, against Image Capture at 2400 dpi:
+  - With Sharpen 0: as much fine detail or more (1.0–1.4×), with less noise (0.5–0.9×).
+  - With Sharpen 0.3: more fine detail (1.3–1.8×), with about the same noise as Image Capture.
+  - With Sharpen 0.8: 1.5–2.5× the fine detail, with more visible grain.
+- **Sharpen 0.3 for new frames with Canon's driver** (it was 0.8, picked on softer SANE scans, which keep it). Frames already marked keep their setting; Reset gives the scanner's default.
+
 ## What's new in 0.10.1
 
 - **Canon's driver loads again.** With PyObjC 13, NegaScan's connection to Canon's driver was refused before it could look for the scanner (one callback declared its yes/no argument differently from Apple's definition), so NegaScan said "Real scanner unavailable". The callbacks now take their types from Apple's own definition.
@@ -16,7 +37,7 @@ Everything it needs is inside the app, including a scanner driver (SANE): no Hom
 - **Cleaner film scans with Canon's own driver.** On a Mac where Canon's scanner software is installed, NegaScan now scans through Canon's driver (via macOS Image Capture) instead of SANE. Canon's driver raises the film exposure itself, as ScanGear and VueScan do; SANE always scanned film at the default exposure, which left dense negatives noisy. On the same B/W negative, one pass with Canon's driver has about 40% less pixel-level noise than two SANE passes, close to VueScan. Up to 9600 dpi and 16 bits per channel, as before.
   - The film is still scanned plain (not inverted) and inverted by NegaScan; the driver's tone curve is undone, so everything downstream works on linear data as before.
   - Canon's driver chooses the exposure for each scan, so each frame is brought to the overview's gain before the levels from the overview are applied.
-  - **Do Holder setup once**: Canon's driver measures positions from the corner of the film unit's lit area, so its holder profile is kept apart from SANE's.
+  - Canon's driver measures positions from the corner of the film unit's lit area, so its holder profile is kept apart from SANE's (since 0.11 it is found on the first preview).
   - If Canon's driver finds no scanner, NegaScan falls back to SANE (bundled, as before).
 
 ## What's new in 0.9.2

@@ -83,6 +83,43 @@ def film_area(caps, source: Optional[str]) -> Optional[Rect]:
     return next((s.area_mm for s in caps.sources if s.name == source), None)
 
 
+def auto_windows(holder_id: str, image: np.ndarray, area: Rect, dpi: float, unit: Optional[Rect]) -> Optional[list[Rect]]:
+    """Find the holder's film windows in a preview of the whole film unit and keep them.
+
+    No setting up: the first preview finds the slits (film is far brighter
+    than the holder's plastic, even with film in it) and later full previews
+    refine them. Windows the user set up by hand are left alone. Returns the
+    windows saved, or None.
+    """
+    from . import store
+    from .processing.analysis import detect_windows, holder_windows, match_slits
+
+    if not holder_id or unit is None or area.w < unit.w - 5 or area.h < 0.8 * unit.h:
+        return None  # not a preview of the whole film unit
+    prof = store.holder_profiles().get(holder_id) or {}
+    if prof.get("windows") and not prof.get("auto"):
+        return None
+    found = holder_windows(detect_windows(image, area, dpi), holder_id, area)
+    if not found or (holder_id == "35mm" and len(found) != 2):
+        return None
+    old = [Rect(**w) for w in prof.get("windows") or []]
+    if len(old) == len(found):
+        # Keep the longest seen: very dense film can hide part of a slit in one preview but not the next.
+        merged = []
+        for o, f in zip(old, found):
+            i = o.intersect(f)
+            if i is not None and i.w * i.h >= 0.5 * min(o.w * o.h, f.w * f.h):
+                x0, y0 = min(o.x, f.x), min(o.y, f.y)
+                merged.append(Rect(x=x0, y=y0, w=max(o.x + o.w, f.x + f.w) - x0, h=max(o.y + o.h, f.y + f.h) - y0))
+            else:
+                merged.append(f)
+        found = match_slits(merged) if holder_id == "35mm" else merged
+    found = [Rect(x=round(w.x, 1), y=round(w.y, 1), w=round(w.w, 1), h=round(w.h, 1)) for w in found]
+    if [w.model_dump() for w in found] != prof.get("windows"):
+        store.save_holder_profile(holder_id, {"windows": [w.model_dump() for w in found], "auto": True})
+    return found
+
+
 class Workspace:
     """Holds the overview preview and per-frame high resolution previews."""
 
@@ -513,19 +550,20 @@ class JobManager:
         Film base and levels come from the overview; a frame the driver exposed
         differently would otherwise come out too light or too dark.
         """
-        from .processing.exposure import apply_gain, gain_to_reference
+        from .processing.exposure import apply_tone, tone_to_reference
 
         ov = self.ws.overview
         if ov is None or ov.image is None or ov.device != device or ov.source != source:
             return
         try:
-            g = gain_to_reference(res.image, res.area, res.dpi, ov.image, ov.area, ov.dpi)
+            t = tone_to_reference(res.image, res.area, res.dpi, ov.image, ov.area, ov.dpi)
         except Exception:  # noqa: BLE001 - leave the scan as it is
             traceback.print_exc()
             return
-        if g is not None:
-            res.image = apply_gain(res.image, g)
-            res.notes = {**res.notes, "gain_matched": [round(float(v), 4) for v in g]}
+        if t is not None:
+            res.image = apply_tone(res.image, t)
+            res.notes = {**res.notes, "exposure_matched": {"slope": [round(float(v), 4) for v in t[:, 0]],
+                                                           "offset": [round(float(v), 4) for v in t[:, 1]]}}
 
     def _acquire(self, job: Job, device: str, area: Rect, dpi: int, passes: int, color: bool, depth: int,
                  source: Optional[str], prog, calibrate: bool = True, noise_target: Optional[float] = None,
@@ -705,6 +743,12 @@ class JobManager:
             before = self.ws.overview
             self.ws.set_overview(Capture(res.image, res.area, res.dpi, req.device, source, bits=res.notes.get("bits")))
             result = {"area": res.area.model_dump(), "dpi": res.dpi, "shape": list(res.image.shape), "notes": res.notes}
+            try:
+                found = auto_windows(req.holder_id, res.image, res.area, res.dpi, film_area(caps, source))
+                if found:
+                    result["windows"] = [w.model_dump() for w in found]
+            except Exception:  # noqa: BLE001 - the preview itself is fine
+                traceback.print_exc()
             if before is not None and req.holder_id:
                 # New film in the holder? (The app then asks whether to carry on numbering after it.)
                 from . import planner
@@ -1020,7 +1064,7 @@ class JobManager:
                         raw = avg.crop(y0, y0 + size, x0, x0 + size)
                         if "res" not in crop_levels:
                             ref = self.ws.source_for(fr.rect, fr.id)
-                            crop_levels["res"] = resolve(ref[0] if ref else raw, p)
+                            crop_levels["res"] = resolve(ref[0] if ref else raw, p, dpi=ref[1] if ref else first.dpi)
                         job.pass_crops[f"{fr.id}/{entry['pass']}"] = crop_jpeg(raw, first.dpi, dpi, p, crop_levels["res"])
                         item["crops"] = sorted({int(k.split("/")[-1]) for k in job.pass_crops if k.startswith(f"{fr.id}/")})
                         if keep_dir is not None and (keep_dir / f"{entry['pass']}.npy").exists():
@@ -1056,14 +1100,14 @@ class JobManager:
                     self._update(job)
                     # Lock levels on the same pixels the preview used, so the result matches.
                     ref = self.ws.source_for(fr.rect, fr.id)
-                    resolved = resolve(ref[0] if ref else res.image, p)
+                    resolved = resolve(ref[0] if ref else res.image, p, dpi=ref[1] if ref else res.dpi)
                     levels_source = "preview" if ref else "final scan"
                     out16 = render(res.image, p, resolved, out_dtype=np.uint16, dpi=res.dpi)
                     mean = float(downsample(out16, 256).mean()) / 65535
                     if (mean < 0.02 or mean > 0.98) and ref is not None:
                         # The preview-based levels don't fit this scan (frame moved,
                         # preview too coarse...): measure on the scan itself.
-                        retry = resolve(res.image, p.model_copy(update={"levels_low": None, "levels_high": None}))
+                        retry = resolve(res.image, p.model_copy(update={"levels_low": None, "levels_high": None}), dpi=res.dpi)
                         out_retry = render(res.image, p, retry, out_dtype=np.uint16, dpi=res.dpi)
                         mean_retry = float(downsample(out_retry, 256).mean()) / 65535
                         if abs(mean_retry - 0.5) < abs(mean - 0.5):

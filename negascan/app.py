@@ -328,12 +328,12 @@ def create_app(backend) -> FastAPI:
             raw, dpi, kind, cov = got
             # Levels from the frame itself, not the holder or gaps around it.
             frame_px = crop_mm(raw, cov, dpi, req.rect)
-            resolved = resolve(frame_px if frame_px.size else raw, req.params)
+            resolved = resolve(frame_px if frame_px.size else raw, req.params, dpi=dpi)
             params = req.params.model_copy(update={"crop_inset": 0})
             inner = _inner_box(cov, req.rect, params)
         else:
             raw, dpi, kind = _source(req.rect, req.frame_id)
-            resolved = resolve(raw, req.params)
+            resolved = resolve(raw, req.params, dpi=dpi)
             params = req.params
             cov = req.rect
         small = downsample(raw, req.max_px)
@@ -376,8 +376,8 @@ def create_app(backend) -> FastAPI:
             params = params.model_copy(update={"film_base": None})
         if base is not None:
             params = params.model_copy(update={"film_base": [float(v) for v in base]})
-        raw, _, _ = _source(req.rect, req.frame_id)
-        resolved = resolve(raw, params)
+        raw, src_dpi, _ = _source(req.rect, req.frame_id)
+        resolved = resolve(raw, params, dpi=src_dpi)
         return {**resolved.as_dict(), "base_source": base_source}
 
     @app.post("/api/find-frames")

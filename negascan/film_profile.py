@@ -76,7 +76,7 @@ def measure(img: np.ndarray, area: Rect, dpi: float, film: Rect, bare: Rect, gap
         raise ProfileError("The film box is brighter than the gap: on a negative the pictures are denser "
                            "than the clear film. Pick the pictures, and the gap between two frames.")
     base_rel = base / np.maximum(lamp, 1e-6)
-    res = resolve(pictures, ProcessingParams(film_type=film_type, film_base=[float(v) for v in base]))
+    res = resolve(pictures, ProcessingParams(film_type=film_type, film_base=[float(v) for v in base]), dpi=dpi)
     lo, hi = res.low, res.high
     span = np.maximum(hi - lo, 1e-3)
     out = {

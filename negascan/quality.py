@@ -29,7 +29,9 @@ PRESETS: dict[str, dict] = {
     "high": {
         "label": "High",
         "scan_dpi": 4800, "passes": 1, "dpi": 2400, "format": "tiff16", "depth": 16,
-        "summary": "Scanned at 4800 dpi and averaged down to 2400: all the real detail, with much less noise.",
+        "summary": "Recommended. Scanned at 4800 dpi and averaged down to 2400: all the real detail, with much "
+                   "less noise. Measured on the same film: sharper than Image Capture at 2400 dpi, with half its noise.",
+        "recommended": True,
     },
     "extra": {
         "label": "Extra",

@@ -195,7 +195,8 @@ DEFAULT_ROTATION = 270  # strips run across the screen, the start of the strip o
 
 def _profile_out(p: dict) -> dict:
     """A holder profile with defaults: windows, and the horizontal view unless the user turned it."""
-    out = {"area": p.get("area"), "windows": p.get("windows") or [], "rotation_set": bool(p.get("rotation_set"))}
+    out = {"area": p.get("area"), "windows": p.get("windows") or [], "rotation_set": bool(p.get("rotation_set")),
+           "auto": bool(p.get("auto"))}  # auto: windows found in a preview, not set up by hand
     if p.get("lamp"):
         out["lamp"] = float(p["lamp"])  # bare lamp level through the empty holder (set up)
     out["rotation"] = int(p.get("rotation", DEFAULT_ROTATION)) % 360 if out["rotation_set"] else DEFAULT_ROTATION
@@ -232,6 +233,12 @@ def save_holder_profile(holder_id: str, data: dict) -> dict:
     else:
         rotation, rotation_set = cur["rotation"], cur["rotation_set"]
     profiles[holder_id] = {"area": area, "windows": windows, "rotation": rotation, "rotation_set": rotation_set}
+    # Windows found in a preview stay "auto" (each full preview may refine them); any other change of
+    # the windows (holder setup, Detect, Draw, typing) makes them the user's own.
+    if "windows" in data:
+        profiles[holder_id]["auto"] = bool(data.get("auto"))
+    elif cur.get("auto"):
+        profiles[holder_id]["auto"] = True
     lamp = data.get("lamp", cur.get("lamp"))
     if lamp:
         profiles[holder_id]["lamp"] = round(float(lamp), 4)

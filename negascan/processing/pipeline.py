@@ -91,6 +91,46 @@ def _srgb_encode(x: np.ndarray) -> np.ndarray:
     return np.where(x <= 0.0031308, 12.92 * x, 1.055 * np.power(x, 1 / 2.4) - 0.055).astype(np.float32)
 
 
+def _srgb_decode(v: np.ndarray) -> np.ndarray:
+    v = np.clip(v, 0, 1)
+    return np.where(v <= 0.04045, v / 12.92, np.power((v + 0.055) / 1.055, 2.4)).astype(np.float32)
+
+
+# Canon's own driver (what Image Capture saves for a negative, B/W, with no
+# correction): the output value at each position between the frame's black
+# and white points (auto levels: 0 = the lightest 0.5 % of the negative, 1 =
+# the densest 0.5 %, read at analysis.LEVELS_DPI). Measured on three B/W
+# frames scanned by both apps at 2400 dpi (Dec 2026), with levels from the
+# preview and from the scan itself: all six agree within 0.05. Canon keeps a
+# little room above the white point, and clips at 0.989.
+NATURAL_POS = np.array([-0.3, -0.1, 0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0, 1.1, 1.2, 1.25])
+NATURAL_OUT = np.array([0.0, 0.032, 0.059, 0.095, 0.154, 0.238, 0.340, 0.449, 0.558, 0.663, 0.755, 0.847, 0.908,
+                        0.974, 0.988, 1.0])
+
+
+def _monotone_lut(xs: np.ndarray, ys: np.ndarray, n: int = 4097) -> tuple[np.ndarray, np.ndarray]:
+    """A smooth curve through the points that never turns back (Fritsch-Carlson), sampled n times."""
+    h = np.diff(xs)
+    d = np.diff(ys) / h
+    m = np.empty_like(ys)
+    m[0], m[-1] = d[0], d[-1]
+    m[1:-1] = np.where(d[:-1] * d[1:] > 0, 2 / (1 / np.where(d[:-1] == 0, 1, d[:-1]) + 1 / np.where(d[1:] == 0, 1, d[1:])), 0)
+    gx = np.linspace(xs[0], xs[-1], n)
+    k = np.clip(np.searchsorted(xs, gx, side="right") - 1, 0, len(h) - 1)
+    t = (gx - xs[k]) / h[k]
+    h00, h10, h01, h11 = 2 * t**3 - 3 * t**2 + 1, t**3 - 2 * t**2 + t, -2 * t**3 + 3 * t**2, t**3 - t**2
+    gy = h00 * ys[k] + h10 * h[k] * m[k] + h01 * ys[k + 1] + h11 * h[k] * m[k + 1]
+    return gx, np.clip(np.maximum.accumulate(gy), 0, 1)
+
+
+_NAT_X, _NAT_Y = _monotone_lut(NATURAL_POS, NATURAL_OUT)
+
+
+def natural_curve(pos: np.ndarray) -> np.ndarray:
+    """Canon's tone curve (display-encoded output) at positions between the frame's levels."""
+    return np.interp(pos, _NAT_X, _NAT_Y).astype(np.float32)
+
+
 def _box_blur(v: np.ndarray, r: int, axis: int) -> np.ndarray:
     if r <= 0:
         return v
@@ -116,6 +156,8 @@ def _tone(work: np.ndarray, params: ProcessingParams, res: Resolved) -> np.ndarr
     pos = (work - res.low) / span
     if params.film_type == "slide":
         lin = np.clip(pos, 0, None)
+    elif params.tone == "natural":
+        lin = _srgb_decode(natural_curve(pos))
     else:
         floor = 10.0 ** (-DENSITY_RANGE)
         lin = (np.power(10.0, (np.clip(pos, -0.2, 1.5) - 1.0) * DENSITY_RANGE) - floor) / (1 - floor)

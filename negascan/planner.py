@@ -190,12 +190,21 @@ def _plastic_level(window: Rect, img: np.ndarray, area: Rect, dpi: float, vertic
 
 
 def is_blank(img: np.ndarray, area: Rect, dpi: float, rect: Rect) -> bool:
-    """No picture in the frame: the fogged leader, or unexposed film (even all over)."""
-    inner = Rect(x=rect.x + 0.15 * rect.w, y=rect.y + 0.15 * rect.h, w=0.7 * rect.w, h=0.7 * rect.h)
+    """No picture in the frame: the fogged leader, or unexposed film (even all over).
+
+    Looks at the middle half of the frame, averaged over half-millimetre
+    cells so grain and sensor noise (large on dense film) don't count as
+    detail: a box that only clips the end of the last picture before the
+    leader is still blank.
+    """
+    inner = Rect(x=rect.x + 0.25 * rect.w, y=rect.y + 0.25 * rect.h, w=0.5 * rect.w, h=0.5 * rect.h)
     region = crop_mm(img, area, dpi, inner)
     if region.size < 16:
         return False
     lq = np.log10(np.clip(as_float_rgb(region) @ LUMA, 1e-4, 1.0))
+    k = max(1, int(round(0.5 * dpi / 25.4)))
+    if lq.shape[0] >= 4 * k and lq.shape[1] >= 4 * k:
+        lq = lq[: lq.shape[0] // k * k, : lq.shape[1] // k * k].reshape(lq.shape[0] // k, k, -1, k).mean(axis=(1, 3))
     p10, p90 = np.percentile(lq, [10, 90])
     return float(p90 - p10) < BLANK_SPREAD
 

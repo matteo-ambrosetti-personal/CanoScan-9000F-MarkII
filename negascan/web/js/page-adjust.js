@@ -2,7 +2,7 @@
 // resolution up to the scanner's maximum, a noise check, and every image
 // setting. All of it is applied to the full-resolution scan on export.
 
-import { state, emit, on, selected, select, frameLabel, allFrames, DEFAULT_PARAMS, toast, checkpoint, maxDpi, holderProfile, info, filmProfileParams } from './state.js';
+import { state, emit, on, selected, select, frameLabel, allFrames, DEFAULT_PARAMS, defaultValue, toast, checkpoint, maxDpi, holderProfile, info, filmProfileParams } from './state.js';
 import { effectiveParams, resizeFrame, edgeArrow, edgesOnScreen, cx, cy } from './planner.js';
 import { thumbButton } from './filmstrip.js';
 import { api, watchJob } from './api.js';
@@ -28,7 +28,7 @@ const NOISE_SLIDERS = [
   ['denoise_chroma', 'Colour noise', 0, 1, 0.05, (v) => (v === 0 ? 'off' : Math.round(v * 100) + '%')],
   ['denoise_luma', 'Smoothing', 0, 1, 0.05, (v) => (v === 0 ? 'off' : Math.round(v * 100) + '%')],
 ];
-const COLOUR_KEYS = ['film_type', 'output', 'film_base', 'levels_low', 'levels_high', 'film_profile', 'channel_balance', ...SLIDERS.map((s) => s[0])];
+const COLOUR_KEYS = ['film_type', 'output', 'tone', 'film_base', 'levels_low', 'levels_high', 'film_profile', 'channel_balance', ...SLIDERS.map((s) => s[0])];
 const NOISE_KEYS = ['denoise_chroma', 'denoise_luma', 'despeckle'];
 const UP_NAMES = { top: 'top edge', right: 'right edge', bottom: 'bottom edge', left: 'left edge' };
 
@@ -102,6 +102,11 @@ export function initAdjustPage() {
               <select id="ad-output"><option value="color">Colour</option><option value="bw">Black &amp; white</option></select>
             </div>
             <div class="row">
+              <span class="muted">Tone</span>
+              <div class="seg mini" id="ad-tone">${[['natural', 'Natural'], ['print', 'Print']].map(([v, l]) => `<button data-tone="${v}" class="${(p.tone || 'natural') === v ? 'on' : ''}">${l}</button>`).join('')}</div>
+              ${info('Natural: the tones of Canon\'s own driver, as Image Capture saves them (measured on the same film). Print: NegaScan\'s older curve, darker and with more contrast, like a print. The sliders below work on top of either.')}
+            </div>
+            <div class="row">
               <span class="muted">Film profile</span>
               <select id="ad-profile" style="flex:1">
                 <option value="">Auto (from this roll's film)</option>
@@ -154,7 +159,7 @@ export function initAdjustPage() {
 
   function addSliders(box, list, p) {
     for (const [key, label, min, max, step, fmt] of list) {
-      const v = p[key] ?? DEFAULT_PARAMS[key];
+      const v = p[key] ?? defaultValue(key);
       const row = document.createElement('div');
       row.className = 'slider';
       row.innerHTML = `<label>${label}</label><input type="range" min="${min}" max="${max}" step="${step}" value="${v}"><output title="Click to reset">${fmt(+v)}</output>`;
@@ -163,7 +168,7 @@ export function initAdjustPage() {
       input.addEventListener('pointerdown', checkpoint);
       input.addEventListener('input', () => { p[key] = +input.value; out.textContent = fmt(+input.value); schedule(); });
       input.addEventListener('change', changed);
-      const reset = () => { checkpoint(); p[key] = DEFAULT_PARAMS[key]; input.value = p[key]; out.textContent = fmt(p[key]); schedule(); changed(); };
+      const reset = () => { checkpoint(); p[key] = defaultValue(key); input.value = p[key]; out.textContent = fmt(p[key]); schedule(); changed(); };
       out.addEventListener('click', reset);
       input.addEventListener('dblclick', reset);
       box.appendChild(row);
@@ -204,6 +209,13 @@ export function initAdjustPage() {
       showLevels(); schedule(0); changed();
     });
     $('#ad-output').addEventListener('change', (e) => { checkpoint(); p.output = e.target.value; schedule(0); changed(); });
+    for (const b of root.querySelectorAll('#ad-tone [data-tone]')) {
+      b.addEventListener('click', () => {
+        checkpoint(); p.tone = b.dataset.tone;
+        for (const x of root.querySelectorAll('#ad-tone [data-tone]')) x.classList.toggle('on', x === b);
+        schedule(0); changed();
+      });
+    }
     $('#ad-profile').addEventListener('change', async (e) => {
       const name = e.target.value;
       try {
@@ -226,7 +238,7 @@ export function initAdjustPage() {
         showLevels(); schedule(0); changed();
       } catch (e) { toast(e.message, true); }
     });
-    $('#ad-reset').addEventListener('click', () => { checkpoint(); for (const [k] of SLIDERS) p[k] = DEFAULT_PARAMS[k]; changed(); build(); });
+    $('#ad-reset').addEventListener('click', () => { checkpoint(); for (const [k] of SLIDERS) p[k] = defaultValue(k); changed(); build(); });
     $('#ad-despeckle').addEventListener('change', (e) => { checkpoint(); p.despeckle = e.target.checked; schedule(0); changed(); });
     $('#ad-check').addEventListener('click', () => noiseCheck(series, frame));
     $('#ad-copy-series').addEventListener('click', () => copyTo(frame, [series]));

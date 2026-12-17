@@ -7,7 +7,7 @@ import { state, emit, on, toast, holderProfile, maxDpi, info } from './state.js'
 import { api, watchJob } from './api.js';
 import { presets, presetOrder, noteCapture } from './quality.js';
 import { mountScannerMap } from './scanner-map.js';
-import { newFilm } from './page-select.js';
+import { newFilm, autoFindFrames } from './page-select.js';
 
 export function windowsBox(windows, pad = 2) {
   if (!windows?.length) return null;
@@ -65,7 +65,7 @@ export function initPreviewPage(view) {
           <select id="pv-holder">${state.config.holders.map((h) => `<option value="${h.id}">${h.name}</option>`).join('')}</select>
         </div>
         <div id="pv-slits">${slitsHtml('film')}</div>
-        ${wins.length ? '' : `<div class="muted">This holder isn't set up yet ${info('Optional, once per holder: the Calibration page finds its film windows (so previews show only them) and calibrates the scanner.')} <button class="link" id="pv-to-cal">Calibration</button></div>`}
+        ${wins.length ? '' : `<div class="muted">The first preview finds the holder's film windows by itself ${info('NegaScan looks for the holder\'s slits on a preview of the whole film area, then previews only them. You can also set them up by hand on the Calibration page.')}</div>`}
       </section>
       <section>
         <div class="title">Preview</div>
@@ -73,7 +73,7 @@ export function initPreviewPage(view) {
           <label for="pv-dpi">Resolution</label>
           <select id="pv-dpi">${dpis.map((d) => `<option value="${d}" ${d === +e.preview_dpi ? 'selected' : ''}>${d} dpi</option>`).join('')}</select>
         </div>
-        <label class="row" title="Scan only the holder's film windows (quicker, and nothing else on screen)"><input type="checkbox" id="pv-use-area" ${state.useArea && crop ? 'checked' : ''} ${crop ? '' : 'disabled'}> ${wins.length ? `Only the film windows (${wins.length})` : crop ? `Only the useful area (${crop.w.toFixed(0)} × ${crop.h.toFixed(0)} mm)` : 'Only the film windows (set up the holder first)'}</label>
+        <label class="row" title="Scan only the holder's film windows (quicker, and nothing else on screen). Untick to preview the whole film area, which also finds the windows again."><input type="checkbox" id="pv-use-area" ${state.useArea && crop ? 'checked' : ''} ${crop ? '' : 'disabled'}> ${wins.length ? `Only the film windows (${wins.length})` : crop ? `Only the useful area (${crop.w.toFixed(0)} × ${crop.h.toFixed(0)} mm)` : 'Only the film windows (found on the first preview)'}</label>
         <button class="primary big" id="pv-go">Preview</button>
         <div class="row hidden" id="pv-progress"><div class="bar" style="flex:1"><div></div></div><button class="small" id="pv-cancel">Cancel</button></div>
         <div class="mono" id="pv-msg"></div>
@@ -142,10 +142,19 @@ export function initPreviewPage(view) {
       if (fin.status === 'error') toast(`Preview failed: ${fin.error}`, true);
       else if (fin.status === 'done') {
         msg.textContent = `Preview done${area ? (prof.windows?.length ? ' (film windows)' : ' (useful area)') : ''}.`;
-        if (!prof.windows?.length) toast('Tip: set up the holder once (Calibration page) so previews show only its film windows.');
+        if (fin.result?.windows) {
+          // The holder's slits were found on this preview (no setting up needed).
+          state.holderProfiles = await api.get('/api/holders');
+          emit('holder-profile');
+        }
         // Frames are marked and the film looks different: new strips of the roll? (numbering carries on)
         const changed = fin.result?.film_changed;
         if (state.series.some((s) => s.frames.length) && changed?.some(Boolean)) await newFilm({ changed, afterPreview: true });
+        else {
+          const n = await autoFindFrames().catch(() => 0);
+          if (n) toast(`Found ${n} frame${n === 1 ? '' : 's'}. Check them on the Select page, or go straight to Export.`);
+          else if (!holderProfile().windows?.length) toast('No film windows found: mark the frames by hand on the Select page, or set up the holder on the Calibration page.');
+        }
       } else msg.textContent = 'Cancelled.';
     } catch (e) {
       toast(e.message, true);
